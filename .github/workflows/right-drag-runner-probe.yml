@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [windows-2022, windows-2025]
+        image: [windows-11-arm]
     runs-on: ${{ matrix.image }}
     timeout-minutes: 8
     steps:
@@ -32,6 +32,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Could not grant access to the probe directory.' }
           Write-Host "Runner user: $($identity.Name); admin: $($parent.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); session: $((Get-Process -Id $PID).SessionId)"
           Write-Host "UAC EnableLUA: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA)"
+          Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption); architecture: $env:PROCESSOR_ARCHITECTURE"
           Write-Host "Parent logon ID:"
           & whoami.exe /logonid
           & runas.exe /showtrustlevels
