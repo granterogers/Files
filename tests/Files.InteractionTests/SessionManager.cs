@@ -41,7 +41,11 @@ namespace Files.InteractionTests
 		{
 			AppiumOptions appiumOptions = new AppiumOptions();
 			appiumOptions.AutomationName = "Windows";
-			appiumOptions.App = FilesAppIDs[appIdIndex];
+			var windowHandle = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE");
+			if (string.IsNullOrEmpty(windowHandle))
+				appiumOptions.App = FilesAppIDs[appIdIndex];
+			else
+				appiumOptions.AddAdditionalAppiumOption("appTopLevelWindow", windowHandle);
 			appiumOptions.DeviceName = "WindowsPC";
 			var wadUrl = Environment.GetEnvironmentVariable("FILES_TEST_WAD_URL");
 			if (!string.IsNullOrEmpty(wadUrl))
@@ -53,7 +57,7 @@ namespace Files.InteractionTests
 			catch (OpenQA.Selenium.WebDriverException exc)
 			{
 				// Use next app ID since the current one was failing
-				if (exc.Message.Contains("Package was not found"))
+				if (string.IsNullOrEmpty(windowHandle) && exc.Message.Contains("Package was not found") && appIdIndex < FilesAppIDs.Length - 1)
 				{
 					appIdIndex++;
 				}

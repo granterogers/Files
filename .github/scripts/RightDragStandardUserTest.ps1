@@ -1,11 +1,12 @@
 # Copyright (c) Files Community
 # Licensed under the MIT License.
-# Invoked with reduced privileges in the disposable runner's existing desktop session.
+# Invoked with the non-administrator account created on the disposable runner.
 $ErrorActionPreference = 'Stop'
 $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.json') -Raw | ConvertFrom-Json
 $results = Join-Path $cfg.root 'results'
 Start-Transcript -Path (Join-Path $results 'standard-user-transcript.log') -Force
 $exitCode = 1
+$filesProcess = $null
 $wadProcess = $null
 $appiumProcess = $null
 $wadOutput = $null
@@ -17,19 +18,15 @@ try {
     }
     Write-Host "Running interactive tests as standard user $env:USERNAME in session $((Get-Process -Id $PID).SessionId)."
 
-    # The elevated install registered the packages for this runner identity.
-    # Reuse registration in the reduced-privilege worker.
+    # The elevated install staged these packages machine-wide. Register them for
+    # this test user; do not change the app's elevation or drag/drop policy.
     foreach ($family in $cfg.frameworks) {
         if (!(Get-AppxPackage | Where-Object PackageFamilyName -eq $family)) {
             try { Add-AppxPackage -RegisterByFamilyName -MainPackage $family }
             catch { Write-Warning "Could not register $family : $_" }
         }
     }
-    try {
-        if (!(Get-AppxPackage -Name FilesDev | Where-Object PackageFamilyName -eq $cfg.family)) {
-            Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family
-        }
-    }
+    try { Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family }
     catch {
         Write-Warning "Registration failed; trying the staged MSIX bundle: $_"
         $pkg = Get-ChildItem (Join-Path $cfg.root 'package') -Recurse -Include *.msixbundle, *.msix | Where-Object { $_.DirectoryName -notmatch '\\Dependencies\\' } | Select-Object -First 1
@@ -72,6 +69,67 @@ try {
         }
         if (!$ready) { throw "Driver did not start at $url." }
     }
+    # WAD's AUMID activation fails for a secondary logon on the hosted runner.
+    # Start the registered full-trust app with the worker's own execution alias
+    # instead, preserving its identity and standard-user token, then attach WAD.
+    $pkg = Get-AppxPackage -Name FilesDev | Where-Object PackageFamilyName -eq $cfg.family | Select-Object -First 1
+    if (!$pkg) { throw 'Registered FilesDev package does not match the staged artifact.' }
+    $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\files-dev.exe'
+    $manifest = Get-AppxPackageManifest -Package $pkg
+    $exeName = ($manifest.Package.Applications.Application | Where-Object Id -eq 'App').Executable
+    $directExe = Join-Path $pkg.InstallLocation $exeName
+    # Confirm the launched process actually has this MSIX identity, not an
+    # unpackaged copy or a different installed version.
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class DragPackageIdentity {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+    public static string Read(IntPtr process) {
+        uint length = 0;
+        int result = GetPackageFullName(process, ref length, null);
+        if (result != 122) throw new Win32Exception(result);
+        var name = new StringBuilder((int)length);
+        result = GetPackageFullName(process, ref length, name);
+        if (result != 0) throw new Win32Exception(result);
+        return name.ToString();
+    }
+}
+'@
+    $env:FILES_TEST_WINDOW_HANDLE = $null
+    $launchPaths = @()
+    if (Test-Path -LiteralPath $alias) { $launchPaths += $alias }
+    $launchPaths += $directExe
+    foreach ($launchPath in $launchPaths) {
+        try {
+            Write-Host "Launching registered Files entry point: $launchPath"
+            $info = [Diagnostics.ProcessStartInfo]::new()
+            $info.FileName = $launchPath
+            $info.UseShellExecute = $false
+            $filesProcess = [Diagnostics.Process]::Start($info)
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline) {
+                $filesProcess.Refresh()
+                if ($filesProcess.HasExited) { throw "Files process exited: $($filesProcess.ExitCode)" }
+                if ($filesProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+                    if ([DragPackageIdentity]::Read($filesProcess.Handle) -ne $pkg.PackageFullName) { throw 'Launched process identity did not match the staged package.' }
+                    $env:FILES_TEST_WINDOW_HANDLE = '0x{0:X}' -f $filesProcess.MainWindowHandle.ToInt64()
+                    Write-Host "Files PID $($filesProcess.Id), window $env:FILES_TEST_WINDOW_HANDLE"
+                    break
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($env:FILES_TEST_WINDOW_HANDLE) { break }
+            throw 'Files did not create a top-level window.'
+        } catch {
+            Write-Warning "Entry point failed: $_"
+            if ($filesProcess -and !$filesProcess.HasExited) { Stop-Process -Id $filesProcess.Id -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if (!$env:FILES_TEST_WINDOW_HANDLE) { throw 'Could not launch a registered Files window under the non-administrator account.' }
     $dll = Get-ChildItem (Join-Path $cfg.root 'tests') -Recurse -Filter Files.InteractionTests.dll | Select-Object -First 1
     if (!$dll) { throw 'The interaction test assembly was not found.' }
     & $cfg.dotnet $dll.FullName --filter 'FullyQualifiedName~RightDragTests' --report-trx --report-trx-filename right-drag.trx --results-directory $results
@@ -79,7 +137,7 @@ try {
 }
 catch { Write-Host ($_ | Out-String); $exitCode = 1 }
 finally {
-    foreach ($process in @($appiumProcess, $wadProcess)) {
+    foreach ($process in @($filesProcess, $appiumProcess, $wadProcess)) {
         if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
     }
     if ($wadProcess) { $wadProcess.WaitForExit(5000) | Out-Null }

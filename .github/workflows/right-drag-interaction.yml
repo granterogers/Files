@@ -54,7 +54,7 @@ jobs:
           $candidate = '0f57b3b718dfb6e160979075adfe824e7e409c19'
           git fetch --no-tags --depth=1 origin $candidate
           if ($LASTEXITCODE -eq 0) {
-            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1'
+            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1' ':!tests/Files.InteractionTests/SessionManager.cs'
             if ($LASTEXITCODE -eq 0) { 'eligible=true' >> $env:GITHUB_OUTPUT }
           }
           exit 0
