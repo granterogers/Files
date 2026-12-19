@@ -111,12 +111,12 @@ namespace Files.InteractionTests.Tests
 			throw new TimeoutException($"No unique visible rectangle for fixture folder '{name}'.");
 		}
 
-		private static void EnsureFilesForeground()
+		private static unsafe void EnsureFilesForeground()
 		{
 			var handle = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE")
 				?? SessionManager.Session.CurrentWindowHandle;
 			var expected = new IntPtr(Convert.ToInt64(handle, 16));
-			WaitFor(() => PInvoke.GetForegroundWindow().Value == expected, "Files main window to be foreground");
+			WaitFor(() => new IntPtr(PInvoke.GetForegroundWindow().Value) == expected, "Files main window to be foreground");
 		}
 
 		private static void RightClickFolder(string name)
