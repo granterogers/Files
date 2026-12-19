@@ -25,7 +25,12 @@ concurrency:
 
 jobs:
   interaction:
-    runs-on: windows-2025
+    name: ${{ matrix.mode }} (upstream runner)
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [upstream-baseline, guarded-right-drag]
     timeout-minutes: 60
     env:
       PACKAGE_DIR: '${{ github.workspace }}\artifacts\AppxPackages\'
@@ -99,6 +104,7 @@ jobs:
           $cert = Get-PfxCertificate -FilePath "$env:CERT_PATH"
           Export-Certificate -Cert $cert -FilePath (Join-Path $env:PACKAGE_DIR 'RightDragTest.cer') | Out-Null
       - name: Upload development package (not a release)
+        if: matrix.mode == 'guarded-right-drag'
         uses: actions/upload-artifact@v7
         with:
           name: FilesDev-right-drag-x64-experimental
@@ -124,11 +130,113 @@ jobs:
           else { Add-AppxPackage -Path $pkg.FullName }
       - name: Set desktop resolution
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      # The baseline uses the upstream Appium launch path on the exact hosted
+      # runner image specified by Files CI. It never runs the new right-drag test.
+      # Both matrix legs use identical application source and independent VMs.
+      - name: Read runner security configuration
+        shell: pwsh
+        run: |
+          whoami /groups
+          $uac = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+          Write-Host "EnableLUA=$($uac.EnableLUA); ConsentPromptBehaviorAdmin=$($uac.ConsentPromptBehaviorAdmin)"
+      - name: Install upstream Appium tools
+        if: matrix.mode == 'upstream-baseline'
+        shell: pwsh
+        run: |
+          npm install --global appium@3
+          if ($LASTEXITCODE -ne 0) { throw 'Appium installation failed.' }
+          appium driver install --source=npm appium-windows-driver@6
+          if ($LASTEXITCODE -ne 0) { throw 'Appium Windows driver installation failed.' }
+      - name: Run existing upstream interaction suite (exclude right-drag)
+        if: matrix.mode == 'upstream-baseline'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'right-drag-baseline'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $dll = Get-ChildItem "$env:GITHUB_WORKSPACE\tests\Files.InteractionTests\bin" -Recurse -Filter Files.InteractionTests.dll |
+            Where-Object { $_.FullName -notmatch '\\ref\\' } | Select-Object -First 1
+          if (!$dll) { throw 'Interaction test assembly not found.' }
+          # Inspect only: no adjustments to any token, account, or UAC policy.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          public static class BaselineToken {
+              [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+              [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+              [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int cls, out int value, int size, out int needed);
+              [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+              public static int Elevation(int pid) {
+                  IntPtr p = OpenProcess(0x1000, false, pid);
+                  if (p == IntPtr.Zero) throw new Win32Exception();
+                  IntPtr t = IntPtr.Zero;
+                  try {
+                      if (!OpenProcessToken(p, 8, out t)) throw new Win32Exception();
+                      int value, needed;
+                      if (!GetTokenInformation(t, 20, out value, 4, out needed)) throw new Win32Exception();
+                      return value;
+                  } finally { if (t != IntPtr.Zero) CloseHandle(t); CloseHandle(p); }
+              }
+          }
+          '@
+          $appiumArgs = '--address 127.0.0.1 --port 4723 --log "{0}"' -f (Join-Path $dir 'appium.log')
+          $appium = Start-Process -FilePath 'appium.cmd' -ArgumentList $appiumArgs -PassThru -WindowStyle Hidden
+          try {
+            $deadline = (Get-Date).AddSeconds(40)
+            $ready = $false
+            do {
+              try { $ready = (Invoke-WebRequest 'http://127.0.0.1:4723/status' -TimeoutSec 2).StatusCode -eq 200 } catch { }
+              if (!$ready) { Start-Sleep -Milliseconds 500 }
+            } while (!$ready -and (Get-Date) -lt $deadline)
+            if (!$ready) { throw 'Appium did not become ready.' }
+            $testArgs = '"{0}" --filter "FullyQualifiedName!~RightDragTests" --report-trx --report-trx-filename baseline.trx --results-directory "{1}"' -f $dll.FullName,$dir
+            $test = Start-Process -FilePath (Get-Command dotnet.exe).Source -ArgumentList $testArgs -RedirectStandardOutput (Join-Path $dir 'test-stdout.log') -RedirectStandardError (Join-Path $dir 'test-stderr.log') -PassThru
+            $deadline = (Get-Date).AddMinutes(20)
+            $observed = @{}
+            while (!$test.HasExited -and (Get-Date) -lt $deadline) {
+              foreach ($app in (Get-Process -Name Files -ErrorAction SilentlyContinue)) {
+                if (!$observed.ContainsKey($app.Id)) {
+                  try {
+                    $flag = [BaselineToken]::Elevation($app.Id)
+                    $line = "Baseline Files PID=$($app.Id) session=$($app.SessionId) TokenElevation=$flag"
+                    $line | Tee-Object -FilePath (Join-Path $dir 'app-token.log') -Append
+                    $observed[$app.Id] = $true
+                  } catch { Write-Host "Baseline token unavailable: $($_.Exception.Message)" }
+                }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if (!$test.HasExited) { Stop-Process -Id $test.Id -Force; throw 'Baseline tests exceeded 20 minutes.' }
+            Get-Content (Join-Path $dir 'test-stdout.log') -Tail 150
+            Get-Content (Join-Path $dir 'test-stderr.log') -Tail 80
+            if ($test.ExitCode -ne 0) { throw "Baseline tests exited with code $($test.ExitCode)." }
+            $trx = Get-ChildItem $dir -Recurse -Filter baseline.trx | Select-Object -First 1
+            if (!$trx) { throw 'Baseline TRX report missing.' }
+            [xml]$report = Get-Content -LiteralPath $trx.FullName -Raw
+            $results = @($report.SelectNodes("//*[local-name()='UnitTestResult']"))
+            if ($results.Count -eq 0 -or @($results | Where-Object testName -eq 'ExplicitRightDragChoices').Count -ne 0) {
+              throw 'No baseline cases executed, or the new drag test unexpectedly ran.'
+            }
+            Write-Host "Baseline results reported: $($results.Count)"
+          } finally {
+            if ($appium -and !$appium.HasExited) { Stop-Process -Id $appium.Id -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload baseline diagnostics
+        if: always() && matrix.mode == 'upstream-baseline'
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-baseline-diagnostics
+          path: |
+            ${{ runner.temp }}/right-drag-baseline
+          if-no-files-found: warn
+          retention-days: 7
       - name: Run focused test as a standard Windows user
+        if: matrix.mode == 'guarded-right-drag'
         shell: powershell
         run: |
           ./.github/scripts/Run-RightDragStandardUser.ps1 -PackageDir "$env:PACKAGE_DIR" -TestBin "$env:GITHUB_WORKSPACE\tests\Files.InteractionTests\bin" -ResultsDir "$env:RUNNER_TEMP\right-drag-results"
-      - if: always()
+      - if: always() && matrix.mode == 'guarded-right-drag'
         uses: actions/upload-artifact@v7
         with:
           name: right-drag-interaction-diagnostics
