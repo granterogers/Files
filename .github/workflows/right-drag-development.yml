@@ -1,0 +1,32 @@
+# Experimental compile-only validation for the right-button drop feature.
+name: Right-drag development build
+
+on:
+  push:
+    branches:
+      - feature/right-button-drop-menu
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: microsoft/setup-msbuild@v3
+      - uses: NuGet/setup-nuget@v3
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore
+        shell: pwsh
+        run: msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Debug -p:PublishReadyToRun=true -v:quiet
+      - name: Compile Files
+        shell: pwsh
+        run: msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Debug -p:Platform=x64 -p:AppxBundle=Never -p:GenerateAppxPackageOnBuild=false -v:quiet -clp:ErrorsOnly
+      - name: Run isolated gesture and choice checks
+        shell: pwsh
+        run: dotnet run --project experiments/right-button-drop-menu/Files.RightDrag.Spike.csproj
