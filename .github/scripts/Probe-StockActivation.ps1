@@ -128,8 +128,8 @@ try {
     @{ sid=$user.SID.Value; session=(Get-Process -Id $PID).SessionId; family=$pkg.PackageFamilyName; package=$pkg.PackageFullName; appId=$appId } |
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $Root 'config.json')
     $credential = [System.Management.Automation.PSCredential]::new($identity,$password)
-    $worker = Join-Path $Root 'probe.ps1'
-    $workerArgs = @('-NoProfile','-STA','-File',('"' + $worker + '"'),'-Root',('"' + $Root + '"'),'-Worker')
+    $workerScriptPath = Join-Path $Root 'probe.ps1'
+    $workerArgs = @('-NoProfile','-STA','-File',('"' + $workerScriptPath + '"'),'-Root',('"' + $Root + '"'),'-Worker')
     $workerProcess = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $workerArgs -WorkingDirectory $Root -Credential $credential -LoadUserProfile -PassThru
     $deadline = (Get-Date).AddMinutes(3)
     $resultPath = Join-Path $Root 'worker-result.json'
