@@ -161,6 +161,26 @@ jobs:
               & quser.exe
               $global:LASTEXITCODE = 0
               if (!(Test-Path -LiteralPath $result)) {
+                  # Read only UI message labels, never password/value fields.
+                  try {
+                      Add-Type -AssemblyName UIAutomationClient
+                      Add-Type -AssemblyName UIAutomationTypes
+                      $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+                      foreach ($rdpProcess in @(Get-Process mstsc -ErrorAction SilentlyContinue)) {
+                          Write-Host "RDP client window: $($rdpProcess.MainWindowTitle)"
+                          if ($rdpProcess.MainWindowHandle -eq 0) { continue }
+                          $element = [System.Windows.Automation.AutomationElement]::FromHandle($rdpProcess.MainWindowHandle)
+                          foreach ($label in $element.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)) {
+                              Write-Host "RDP message: $($label.Current.Name)"
+                          }
+                      }
+                  } catch { Write-Host "RDP UI diagnostics: $($_.Exception.Message)" }
+                  foreach ($channel in 'Microsoft-Windows-TerminalServices-RDPClient/Operational','Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational') {
+                      try {
+                          Get-WinEvent -FilterHashtable @{LogName=$channel; StartTime=(Get-Date).AddMinutes(-4)} -ErrorAction Stop |
+                              Select-Object -First 10 TimeCreated,Id,Message | Format-List | Out-String | Write-Host
+                      } catch { Write-Host "Client event diagnostics: $($_.Exception.Message)" }
+                  }
                   throw 'No fresh desktop worker ran; local RDP may be unsupported or require user interaction.'
               }
               $raw = Get-Content -LiteralPath $result -Raw
