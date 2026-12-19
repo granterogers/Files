@@ -1,0 +1,105 @@
+name: Right-drag package and interaction tests
+
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths:
+      - '.github/workflows/right-drag-interaction.yml'
+      - 'src/Files.App/Helpers/RightDrag*.cs'
+      - 'src/Files.App/Helpers/RightDropChoiceFlyout.cs'
+      - 'src/Files.App/Views/Layouts/BaseLayoutPage*.cs'
+      - 'tests/Files.InteractionTests/Tests/RightDragTests.cs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: right-drag-interaction-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interaction:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    env:
+      PACKAGE_DIR: '${{ github.workspace }}\artifacts\AppxPackages\'
+      CERT_PATH: '${{ runner.temp }}\RightDragTest.pfx'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: microsoft/setup-msbuild@v3
+      - uses: NuGet/setup-nuget@v3
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore
+        shell: pwsh
+        run: msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet
+      - name: Generate ephemeral development certificate
+        shell: pwsh
+        run: ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination "$env:CERT_PATH"
+      - name: Build signed development package
+        shell: pwsh
+        run: |
+          msbuild src/Files.App/Files.App.csproj -t:Build `
+            -p:Configuration=Release -p:Platform=x64 `
+            -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always `
+            -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly `
+            -p:AppxPackageDir="$env:PACKAGE_DIR" -p:AppxPackageSigningEnabled=true `
+            -p:PackageCertificateKeyFile="$env:CERT_PATH" -p:PackageCertificatePassword="" `
+            -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
+      - name: Export public certificate only
+        shell: pwsh
+        run: |
+          $cert = Get-PfxCertificate -FilePath "$env:CERT_PATH"
+          Export-Certificate -Cert $cert -FilePath (Join-Path $env:PACKAGE_DIR 'RightDragTest.cer') | Out-Null
+      - name: Upload development package (not a release)
+        uses: actions/upload-artifact@v7
+        with:
+          name: FilesDev-right-drag-x64-experimental
+          path: |
+            ${{ env.PACKAGE_DIR }}
+            !${{ env.PACKAGE_DIR }}**/*.pfx
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install package on disposable CI runner
+        shell: powershell
+        run: |
+          Import-Certificate -FilePath (Join-Path $env:PACKAGE_DIR 'RightDragTest.cer') -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          [xml]$pkgProps = Get-Content Directory.Packages.props
+          $sdkVer = ($pkgProps.Project.ItemGroup.PackageVersion | Where-Object Include -eq 'Microsoft.WindowsAppSDK').Version
+          $majorMinor = ($sdkVer -split '\.')[0..1] -join '.'
+          $installer = Join-Path $env:TEMP 'windowsappruntimeinstall-x64.exe'
+          Invoke-WebRequest -Uri "https://aka.ms/windowsappsdk/$majorMinor/$sdkVer/windowsappruntimeinstall-x64.exe" -OutFile $installer
+          Start-Process $installer -ArgumentList '--quiet','--force' -Wait -WindowStyle Hidden
+          $pkg = Get-ChildItem $env:PACKAGE_DIR -Recurse -Include *.msixbundle, *.msix | Where-Object { $_.DirectoryName -notmatch '\\Dependencies\\' } | Select-Object -First 1
+          $deps = @(Get-ChildItem $env:PACKAGE_DIR -Recurse -Filter *.appx | Where-Object { $_.DirectoryName -match '\\Dependencies\\' } | ForEach-Object FullName)
+          if (!$pkg) { throw 'No development package was found.' }
+          if ($deps.Count -gt 0) { Add-AppxPackage -Path $pkg.FullName -DependencyPath $deps }
+          else { Add-AppxPackage -Path $pkg.FullName }
+      - name: Set desktop resolution
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Build interaction tests
+        shell: pwsh
+        run: msbuild tests/Files.InteractionTests/Files.InteractionTests.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -v:quiet -clp:ErrorsOnly
+      - name: Install Appium
+        shell: pwsh
+        run: |
+          npm install --global appium@3
+          appium driver install --source=npm appium-windows-driver@6
+      - name: Run focused right-drag interaction test
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem tests/Files.InteractionTests/bin -Recurse -Filter Files.InteractionTests.dll | Select-Object -First 1
+          if (!$dll) { throw 'The interaction test assembly was not found.' }
+          Start-Process -FilePath 'appium.cmd' -ArgumentList '--log',"$env:RUNNER_TEMP\right-drag-appium.log" -WindowStyle Hidden
+          dotnet $dll.FullName --filter 'FullyQualifiedName~RightDragTests' --report-trx --report-trx-filename right-drag.trx --results-directory "$env:RUNNER_TEMP\right-drag-results"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: right-drag-interaction-diagnostics
+          path: |
+            ${{ runner.temp }}/right-drag-appium.log
+            ${{ runner.temp }}/right-drag-results
+          if-no-files-found: ignore
+          retention-days: 7
