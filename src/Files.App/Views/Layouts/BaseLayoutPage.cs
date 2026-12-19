@@ -6,6 +6,7 @@ using Files.App.Controls;
 using Files.App.Helpers.ContextFlyouts;
 using Files.App.UserControls.Menus;
 using Files.App.ViewModels.Layouts;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -32,7 +33,7 @@ namespace Files.App.Views.Layouts
 	/// <summary>
 	/// Represents the base class which every layout page must derive from
 	/// </summary>
-	public abstract class BaseLayoutPage : Page, IBaseLayoutPage, INotifyPropertyChanged
+	public abstract partial class BaseLayoutPage : Page, IBaseLayoutPage, INotifyPropertyChanged
 	{
 		// Dependency injections
 
@@ -59,6 +60,9 @@ namespace Files.App.Views.Layouts
 		private DispatcherQueueTimer? hoverTimer;
 
 		private readonly DragEventHandler Item_DragOverEventHandler;
+		private readonly PointerEventHandler rightDragPressedHandler;
+		private readonly PointerEventHandler rightDragMovedHandler;
+		private readonly PointerEventHandler rightDragEndedHandler;
 		public event PropertyChangedEventHandler? PropertyChanged;
 
 		protected NavigationArguments? navigationArguments;
@@ -68,6 +72,11 @@ namespace Files.App.Views.Layouts
 
 		private bool shiftPressed;
 		private bool itemDragging;
+		private UIElement? rightDragCandidate;
+		private Pointer? rightDragPointer;
+		private Point rightDragStart;
+		private RightDragSession? rightDragSession;
+		private UIElement? rightDragSource;
 		private bool isDisposed;
 
 		protected bool isDraggingSelectionRectangle;
@@ -331,6 +340,9 @@ namespace Files.App.Views.Layouts
 
 		public BaseLayoutPage()
 		{
+			rightDragPressedHandler = RightDragPointerPressed;
+			rightDragMovedHandler = RightDragPointerMoved;
+			rightDragEndedHandler = RightDragPointerEnded;
 			ItemManipulationModel = new ItemManipulationModel();
 
 			HookBaseEvents();
@@ -1065,6 +1077,12 @@ namespace Files.App.Views.Layouts
 
 		protected virtual void FileList_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
 		{
+			if (rightDragSession is not null)
+			{
+				e.Cancel = true;
+				return;
+			}
+
 			try
 			{
 				if (FolderSettings is not { } folderSettings ||
@@ -1147,6 +1165,13 @@ namespace Files.App.Views.Layouts
 			{
 				deferral = e.GetDeferral();
 
+				if (RightDragDropTarget.IsRightDrag(e.DataView))
+				{
+					DragOverTimer.Stop();
+					dragOverItem = null;
+					await RightDragOverAsync(e, GetRightDragFolder(item));
+					return;
+				}
 				if (FilesystemHelpers.HasDraggedStorageItems(e.DataView))
 				{
 					e.Handled = true;
@@ -1242,6 +1267,13 @@ namespace Files.App.Views.Layouts
 		protected virtual async void Item_Drop(object sender, DragEventArgs e)
 		{
 			e.Handled = true;
+			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			{
+				DragOverTimer.Stop();
+				dragOverItem = null;
+				await RightDragDropAsync(e, GetRightDragFolder(GetItemFromElement(sender)));
+				return;
+			}
 
 			// e.Data is only populated for drags started within this XAML island, drags coming from
 			// another window travel through the shell, so only e.DataView can be read here (#17296)
@@ -1623,6 +1655,13 @@ namespace Files.App.Views.Layouts
 				return;
 
 			UninitializeDrag(container);
+			container.AddHandler(UIElement.PointerPressedEvent, rightDragPressedHandler, true);
+			container.AddHandler(UIElement.PointerMovedEvent, rightDragMovedHandler, true);
+			container.AddHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler, true);
+			container.AddHandler(UIElement.PointerCaptureLostEvent, rightDragEndedHandler, true);
+			container.AddHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler, true);
+			container.DragStarting += RightDragStarting;
+			container.ContextRequested += RightDragContextRequested;
 			if ((item.PrimaryItemAttribute == StorageItemTypes.Folder && !StorageTrashBinService.IsUnderTrashBin(item.ItemPath))
 				|| item.IsExecutable
 				|| item.IsScriptFile)
@@ -1636,6 +1675,15 @@ namespace Files.App.Views.Layouts
 
 		protected void UninitializeDrag(UIElement element)
 		{
+			if (ReferenceEquals(rightDragCandidate, element))
+				ClearRightDragCandidate();
+			element.RemoveHandler(UIElement.PointerPressedEvent, rightDragPressedHandler);
+			element.RemoveHandler(UIElement.PointerMovedEvent, rightDragMovedHandler);
+			element.RemoveHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler);
+			element.RemoveHandler(UIElement.PointerCaptureLostEvent, rightDragEndedHandler);
+			element.RemoveHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler);
+			element.DragStarting -= RightDragStarting;
+			element.ContextRequested -= RightDragContextRequested;
 			element.AllowDrop = false;
 			element.RemoveHandler(UIElement.DragOverEvent, Item_DragOverEventHandler);
 			element.DragLeave -= Item_DragLeave;
@@ -1648,6 +1696,8 @@ namespace Files.App.Views.Layouts
 				return;
 
 			isDisposed = true;
+			ClearRightDragCandidate();
+			rightDragSession?.Dispose();
 			UnhookBaseEvents();
 			UnhookScrollDeferTracking();
 			StatusBarViewModel.Dispose();
@@ -1656,13 +1706,25 @@ namespace Files.App.Views.Layouts
 			preRenamingItem = null;
 		}
 
-		protected void ItemsLayout_DragOver(object sender, DragEventArgs e)
+		protected async void ItemsLayout_DragOver(object sender, DragEventArgs e)
 		{
+			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			{
+				var deferral = e.GetDeferral();
+				try { await RightDragOverAsync(e, GetRightDragBackground()); }
+				finally { deferral.Complete(); }
+				return;
+			}
 			CommandsViewModel?.DragOverCommand?.Execute(e);
 		}
 
-		protected virtual void ItemsLayout_Drop(object sender, DragEventArgs e)
+		protected virtual async void ItemsLayout_Drop(object sender, DragEventArgs e)
 		{
+			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			{
+				await RightDragDropAsync(e, GetRightDragBackground());
+				return;
+			}
 			CommandsViewModel?.DropCommand?.Execute(e);
 		}
 
