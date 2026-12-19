@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using Windows.Win32;
+using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace Files.InteractionTests.Tests
 {
@@ -29,6 +30,7 @@ namespace Files.InteractionTests.Tests
 				TestHelper.ContextClickElementByName("CancelSource");
 				TestHelper.WaitForElementByName("Open in new tab");
 				TestHelper.SendEscKey();
+				TestHelper.WaitUntilElementGoneByName("Open in new tab");
 
 				Drag("CancelSource");
 				AssertUntouched(root, target, "CancelSource");
@@ -61,6 +63,12 @@ namespace Files.InteractionTests.Tests
 				Assert.IsTrue(File.Exists(Path.Combine(root, "LinkSource", "contents.txt")));
 				Assert.IsFalse(Directory.Exists(Path.Combine(target, "LinkSource")));
 			}
+			catch
+			{
+				try { SessionManager.Session.GetScreenshot().SaveAsFile(Path.Combine(Path.GetTempPath(), "right-drag-failure.png")); } catch (Exception) { }
+				try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "right-drag-ui.xml"), SessionManager.Session.PageSource); } catch (Exception) { }
+				throw;
+			}
 			finally
 			{
 				TestHelper.SendEscKey();
@@ -72,16 +80,41 @@ namespace Files.InteractionTests.Tests
 		{
 			var source = TestHelper.GetElementByName(name);
 			var destination = TestHelper.GetElementByName("Destination");
-			SessionManager.Session.ExecuteScript("windows: clickAndDrag", new Dictionary<string, object>
+			var x = source.Location.X + source.Size.Width / 2;
+			var y = source.Location.Y + source.Size.Height / 2;
+			var targetX = destination.Location.X + destination.Size.Width / 2;
+			var targetY = destination.Location.Y + destination.Size.Height / 2;
+			Console.WriteLine($"Right drag from ({x}, {y}) to ({targetX}, {targetY}).");
+			Assert.IsTrue(PInvoke.SetCursorPos(x, y));
+			Thread.Sleep(150);
+			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTDOWN);
+			try
 			{
-				["startElementId"] = source.Id,
-				["endElementId"] = destination.Id,
-				["button"] = "right",
-				["durationMs"] = 1000,
-			});
+				Thread.Sleep(150);
+				Assert.IsTrue(PInvoke.SetCursorPos(x + 12, y));
+				Thread.Sleep(350);
+				for (var i = 1; i <= 6; i++)
+				{
+					Assert.IsTrue(PInvoke.SetCursorPos(x + 12 + (targetX - x - 12) * i / 6, y + (targetY - y) * i / 6));
+					Thread.Sleep(80);
+				}
+				Thread.Sleep(450);
+			}
+			finally
+			{
+				SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP);
+			}
 			TestHelper.WaitForElementByName("Copy to Destination");
 			TestHelper.WaitForElementByName("Move to Destination");
 			TestHelper.WaitForElementByName("Create link in Destination");
+		}
+
+		private static unsafe void SendMouse(MOUSE_EVENT_FLAGS flags)
+		{
+			INPUT input = default;
+			input.type = INPUT_TYPE.INPUT_MOUSE;
+			input.Anonymous.mi.dwFlags = flags;
+			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
 		}
 
 		private static void AssertUntouched(string root, string target, string name)

@@ -6,6 +6,7 @@ using Files.App.Controls;
 using Files.App.Helpers.ContextFlyouts;
 using Files.App.UserControls.Menus;
 using Files.App.ViewModels.Layouts;
+using Microsoft.Extensions.Logging;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -1079,6 +1080,7 @@ namespace Files.App.Views.Layouts
 		{
 			if (rightDragSession is not null)
 			{
+				App.Logger.LogInformation("Right drag: ordinary list drag canceled.");
 				e.Cancel = true;
 				return;
 			}

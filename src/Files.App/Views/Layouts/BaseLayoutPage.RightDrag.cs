@@ -14,16 +14,25 @@ namespace Files.App.Views.Layouts
 	{
 		private void RightDragPointerPressed(object sender, PointerRoutedEventArgs e)
 		{
-			if (!AllowItemDrag || IsRenamingItem || rightDragSession is not null ||
-				e.Pointer.PointerDeviceType != PointerDeviceType.Mouse || sender is not UIElement element ||
-				GetItemFromElement(element) is not { } item || !RightDragDropTarget.IsOrdinaryPath(item.ItemPath))
+			if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse || sender is not UIElement element)
 				return;
 			var point = e.GetCurrentPoint(element);
 			if (!point.Properties.IsRightButtonPressed || point.Properties.IsLeftButtonPressed || point.Properties.IsMiddleButtonPressed)
 				return;
+			App.Logger.LogInformation("Right drag: right button pressed.");
+			if (!AllowItemDrag || IsRenamingItem || rightDragSession is not null ||
+				GetItemFromElement(element) is not { } item || !RightDragDropTarget.IsOrdinaryPath(item.ItemPath))
+			{
+				App.Logger.LogInformation("Right drag: source not eligible.");
+				return;
+			}
 			ClearRightDragCandidate();
 			if (!element.CapturePointer(e.Pointer))
+			{
+				App.Logger.LogInformation("Right drag: pointer capture declined.");
 				return;
+			}
+			App.Logger.LogInformation("Right drag: pointer armed.");
 			rightDragCandidate = element;
 			rightDragPointer = e.Pointer;
 			rightDragStart = point.Position;
@@ -68,7 +77,9 @@ namespace Files.App.Views.Layouts
 			{
 				itemDragging = true;
 				MainWindow.Instance.SetCanWindowToFront(false);
-				await element.StartDragAsync(point);
+				App.Logger.LogInformation("Right drag: starting native drag with {Count} item(s).", selection.Length);
+				var result = await element.StartDragAsync(point);
+				App.Logger.LogInformation("Right drag: native drag completed with {Result}.", result);
 			}
 			catch (Exception ex)
 			{
@@ -103,8 +114,17 @@ namespace Files.App.Views.Layouts
 		{
 			if (!ReferenceEquals(sender, rightDragSource) || rightDragSession is not { } session)
 				return;
-			RightDragDropTarget.SetToken(e.Data, session.Token);
-			e.AllowedOperations = DataPackageOperation.Copy;
+			try
+			{
+				RightDragDropTarget.SetToken(e.Data, session.Token);
+				e.AllowedOperations = DataPackageOperation.Copy;
+				App.Logger.LogInformation("Right drag: native data marker set.");
+			}
+			catch (Exception ex)
+			{
+				e.Cancel = true;
+				App.Logger.LogWarning(ex, "Unable to set right-drag token.");
+			}
 		}
 
 		private void RightDragContextRequested(UIElement sender, ContextRequestedEventArgs e)
@@ -144,7 +164,9 @@ namespace Files.App.Views.Layouts
 			try
 			{
 				var token = await RightDragDropTarget.ReadTokenAsync(e.DataView);
-				if (shell is not null && RightDragDropTarget.CanDrop(RightDragSession.Peek(token), destination))
+				var valid = RightDragDropTarget.CanDrop(RightDragSession.Peek(token), destination);
+				App.Logger.LogInformation("Right drag: drop received; token read: {TokenRead}; valid destination: {Valid}.", token is not null, valid);
+				if (shell is not null && valid)
 				{
 					claimed = RightDragSession.Claim(token);
 					if (claimed is not null)
