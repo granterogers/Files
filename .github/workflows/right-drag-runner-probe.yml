@@ -38,8 +38,62 @@ jobs:
           $global:LASTEXITCODE = 0
           $worker = Join-Path $root 'probe.ps1'
           @'
-          param([string]$Output)
+          param([string]$Output, [switch]$Lower)
           $ErrorActionPreference = 'Stop'
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          public static class ProbeToken {
+            [StructLayout(LayoutKind.Sequential)]
+            struct Label { public IntPtr Sid; public uint Attributes; }
+            [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+            [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+            [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+            [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr t);
+            [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr t, int kind, IntPtr value, uint length, out uint needed);
+            [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ConvertStringSidToSid(string value, out IntPtr sid);
+            [DllImport("advapi32.dll")] static extern uint GetLengthSid(IntPtr sid);
+            [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+            [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint n);
+            [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetTokenInformation(IntPtr t, int kind, ref Label value, uint length);
+            static int ReadInt(IntPtr t, int kind) {
+              IntPtr p = Marshal.AllocHGlobal(4);
+              try { uint needed; if (!GetTokenInformation(t,kind,p,4,out needed)) throw new Win32Exception(); return Marshal.ReadInt32(p); }
+              finally { Marshal.FreeHGlobal(p); }
+            }
+            public static int[] Read() {
+              IntPtr t; if (!OpenProcessToken(GetCurrentProcess(),8,out t)) throw new Win32Exception();
+              try {
+                uint length; GetTokenInformation(t,25,IntPtr.Zero,0,out length);
+                IntPtr p = Marshal.AllocHGlobal((int)length);
+                try {
+                  if (!GetTokenInformation(t,25,p,length,out length)) throw new Win32Exception();
+                  var label = (Label)Marshal.PtrToStructure(p,typeof(Label));
+                  int count = Marshal.ReadByte(GetSidSubAuthorityCount(label.Sid));
+                  int rid = Marshal.ReadInt32(GetSidSubAuthority(label.Sid,(uint)(count-1)));
+                  return new int[] { ReadInt(t,20), ReadInt(t,18), rid };
+                } finally { Marshal.FreeHGlobal(p); }
+              } finally { CloseHandle(t); }
+            }
+            public static void Lower() {
+              IntPtr t, sid = IntPtr.Zero; if (!OpenProcessToken(GetCurrentProcess(),0x88,out t)) throw new Win32Exception();
+              try {
+                if (!ConvertStringSidToSid("S-1-16-8192",out sid)) throw new Win32Exception();
+                var label = new Label { Sid=sid, Attributes=0x20 };
+                if (!SetTokenInformation(t,25,ref label,(uint)Marshal.SizeOf(typeof(Label))+GetLengthSid(sid))) throw new Win32Exception();
+              } finally { if (sid != IntPtr.Zero) LocalFree(sid); CloseHandle(t); }
+            }
+          }
+          "@
+          $state = [ProbeToken]::Read()
+          $lowerError = $null
+          if ($Lower) {
+              # Never raise integrity; this probe only lowers a high token to medium.
+              try { if ($state[2] -gt 8192) { [ProbeToken]::Lower() } }
+              catch { $lowerError = $_.Exception.Message }
+              $state = [ProbeToken]::Read()
+          }
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = [Security.Principal.WindowsPrincipal]::new($identity)
           $info = [ordered]@{
@@ -47,8 +101,11 @@ jobs:
               admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
               session = (Get-Process -Id $PID).SessionId
               logon = (& whoami.exe /logonid | Out-String).Trim()
+              elevated = $state[0]
+              elevationType = $state[1]
+              integrityRid = $state[2]
               gui = $false
-              error = $null
+              error = $lowerError
           }
           try {
               Add-Type -AssemblyName System.Windows.Forms
@@ -60,6 +117,10 @@ jobs:
               $info.error = $_.Exception.Message
           } finally {
               $info | ConvertTo-Json | Set-Content -LiteralPath $Output
+          }
+          if ($Lower) {
+              $child = Join-Path $PSScriptRoot 'medium-child.json'
+              & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath -Output $child
           }
           '@ | Set-Content -LiteralPath $worker
           $exe = "$PSHOME\powershell.exe"
@@ -74,7 +135,7 @@ jobs:
               $raw = Get-Content -LiteralPath $result -Raw
               Write-Host "${name}: $raw"
               $data = $raw | ConvertFrom-Json
-              return (!$data.admin -and $data.gui -and $data.user -eq $baselineInfo.user -and $data.session -eq $baselineInfo.session -and $data.logon -eq $baselineInfo.logon)
+              return (!$data.admin -and $data.elevated -eq 0 -and $data.integrityRid -eq 8192 -and $data.gui -and $data.user -eq $baselineInfo.user -and $data.session -eq $baselineInfo.session -and $data.logon -eq $baselineInfo.logon)
           }
           $result = Join-Path $root 'safer.json'
           $command = "& '$worker' -Output '$result'"
@@ -82,20 +143,17 @@ jobs:
           $safer = Start-Process -FilePath runas.exe -ArgumentList ('/trustlevel:0x20000 "' + $exe + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded + '"') -PassThru
           $saferOK = Test-Result 'RunAs Basic User' $result
           if (!$safer.HasExited) { Stop-Process -Id $safer.Id -Force -ErrorAction SilentlyContinue }
-          $result = Join-Path $root 'task.json'
-          $task = 'FilesRightDragProbe-' + $env:GITHUB_RUN_ID
-          $action = New-ScheduledTaskAction -Execute $exe -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$worker`" -Output `"$result`""
-          $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
-          $taskOK = $false
-          try {
-              Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
-              Start-ScheduledTask -TaskName $task
-              $taskOK = Test-Result 'Limited interactive scheduled task' $result
-          } catch { Write-Warning "Scheduled task launch failed: $_" }
-          finally { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
-          Write-Host "Basic User same-session non-admin GUI: $saferOK"
-          Write-Host "Limited task same-session non-admin GUI: $taskOK"
-          if (!$saferOK -and !$taskOK) { throw 'No tested same-logon standard-user GUI launch worked on this image.' }
+          $result = Join-Path $root 'medium.json'
+          $command = "& '$worker' -Output '$result' -Lower"
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+          $medium = Start-Process -FilePath runas.exe -ArgumentList ('/trustlevel:0x20000 "' + $exe + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded + '"') -PassThru
+          $mediumOK = Test-Result 'Basic User medium integrity' $result
+          $childOK = Test-Result 'Child of medium integrity worker' (Join-Path $root 'medium-child.json')
+          if (!$medium.HasExited) { Stop-Process -Id $medium.Id -Force -ErrorAction SilentlyContinue }
+          Write-Host "Basic User non-elevated medium GUI: $saferOK"
+          Write-Host "Lowered Basic User non-elevated medium GUI: $mediumOK"
+          Write-Host "Child non-elevated medium GUI: $childOK"
+          if (!$saferOK -and !($mediumOK -and $childOK)) { throw 'No tested same-logon non-elevated medium-integrity GUI launch worked on this image.' }
       - if: always()
         uses: actions/upload-artifact@v7
         with:
