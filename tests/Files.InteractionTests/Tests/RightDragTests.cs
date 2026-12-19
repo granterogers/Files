@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading;
 using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Files.InteractionTests.Tests
 {
@@ -85,17 +86,17 @@ namespace Files.InteractionTests.Tests
 			var targetX = destination.Location.X + destination.Size.Width / 2;
 			var targetY = destination.Location.Y + destination.Size.Height / 2;
 			Console.WriteLine($"Right drag from ({x}, {y}) to ({targetX}, {targetY}).");
-			Assert.IsTrue(PInvoke.SetCursorPos(x, y));
+			MoveMouse(x, y);
 			Thread.Sleep(150);
 			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTDOWN);
 			try
 			{
 				Thread.Sleep(150);
-				Assert.IsTrue(PInvoke.SetCursorPos(x + 12, y));
+				MoveMouse(x + 12, y);
 				Thread.Sleep(350);
 				for (var i = 1; i <= 6; i++)
 				{
-					Assert.IsTrue(PInvoke.SetCursorPos(x + 12 + (targetX - x - 12) * i / 6, y + (targetY - y) * i / 6));
+					MoveMouse(x + 12 + (targetX - x - 12) * i / 6, y + (targetY - y) * i / 6);
 					Thread.Sleep(80);
 				}
 				Thread.Sleep(450);
@@ -107,6 +108,19 @@ namespace Files.InteractionTests.Tests
 			TestHelper.WaitForElementByName("Copy to Destination");
 			TestHelper.WaitForElementByName("Move to Destination");
 			TestHelper.WaitForElementByName("Create link in Destination");
+		}
+
+		private static unsafe void MoveMouse(int x, int y)
+		{
+			int width = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN);
+			int height = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN);
+			Assert.IsTrue(width > 1 && height > 1);
+			INPUT input = default;
+			input.type = INPUT_TYPE.INPUT_MOUSE;
+			input.Anonymous.mi.dx = (int)Math.Round(x * 65535.0 / (width - 1));
+			input.Anonymous.mi.dy = (int)Math.Round(y * 65535.0 / (height - 1));
+			input.Anonymous.mi.dwFlags = MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE;
+			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
 		}
 
 		private static unsafe void SendMouse(MOUSE_EVENT_FLAGS flags)

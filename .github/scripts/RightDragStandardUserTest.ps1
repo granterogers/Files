@@ -93,9 +93,31 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Principal;
 public static class DragPackageIdentity {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
     static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int value, uint size, out uint needed);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static void AssertStandardUser(IntPtr process) {
+        IntPtr token;
+        if (!OpenProcessToken(process, 8, out token)) throw new Win32Exception();
+        try {
+            using (var identity = new WindowsIdentity(token)) {
+                var principal = new WindowsPrincipal(identity);
+                if (principal.IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new InvalidOperationException("Files process has administrator membership.");
+            }
+            int elevated;
+            uint needed;
+            if (!GetTokenInformation(token, 20, out elevated, 4, out needed)) throw new Win32Exception();
+            Console.WriteLine("Files TokenElevation: " + elevated);
+            if (elevated != 0) throw new InvalidOperationException("Files process has an elevated token.");
+        } finally { CloseHandle(token); }
+    }
     public static string Read(IntPtr process) {
         uint length = 0;
         int result = GetPackageFullName(process, ref length, null);
@@ -124,6 +146,8 @@ public static class DragPackageIdentity {
                 if ($filesProcess.HasExited) { throw "Files process exited: $($filesProcess.ExitCode)" }
                 if ($filesProcess.MainWindowHandle -ne [IntPtr]::Zero) {
                     if ([DragPackageIdentity]::Read($filesProcess.Handle) -ne $pkg.PackageFullName) { throw 'Launched process identity did not match the staged package.' }
+                    [DragPackageIdentity]::AssertStandardUser($filesProcess.Handle)
+                    Write-Host 'Verified actual Files process is not elevated.'
                     $env:FILES_TEST_WINDOW_HANDLE = '0x{0:X}' -f $filesProcess.MainWindowHandle.ToInt64()
                     Write-Host "Files PID $($filesProcess.Id), window $env:FILES_TEST_WINDOW_HANDLE"
                     break
@@ -164,9 +188,15 @@ finally {
         $file = Join-Path $env:TEMP $name
         if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $results -Force }
     }
-    if ($exitCode -eq 0 -and !(Test-Path (Join-Path $results 'debug_unprivileged.log'))) {
-        Write-Host 'Test passed but no unprivileged Files log was captured; result is not verified.'
-        $exitCode = 1
+    if ($exitCode -eq 0) {
+        # The actual process token was checked before attaching the driver.
+        # Require a real, logged native drop in addition to the filesystem assertions.
+        $nativeDrop = Get-ChildItem -LiteralPath $results -Filter 'debug_*.log' |
+            Select-String -SimpleMatch 'Right drag: drop received; token read: True; valid destination: True.'
+        if (!$nativeDrop) {
+            Write-Host 'Test passed but no valid native drop trace was captured; result is not verified.'
+            $exitCode = 1
+        }
     }
     Stop-Transcript | Out-Null
     Set-Content -LiteralPath (Join-Path $results 'worker-exit-code.tmp') -Value $exitCode

@@ -4,3 +4,4 @@ PostMessage
 VIRTUAL_KEY
 SetCursorPos
 SendInput
+GetSystemMetrics

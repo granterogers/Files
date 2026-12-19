@@ -19,6 +19,7 @@ namespace Files.App.Views.Layouts
 			var point = e.GetCurrentPoint(element);
 			if (!point.Properties.IsRightButtonPressed || point.Properties.IsLeftButtonPressed || point.Properties.IsMiddleButtonPressed)
 				return;
+			ClearRightDragCandidate();
 			App.Logger.LogInformation("Right drag: right button pressed.");
 			if (!AllowItemDrag || IsRenamingItem || rightDragSession is not null ||
 				GetItemFromElement(element) is not { } item || !RightDragDropTarget.IsOrdinaryPath(item.ItemPath))
@@ -26,12 +27,9 @@ namespace Files.App.Views.Layouts
 				App.Logger.LogInformation("Right drag: source not eligible.");
 				return;
 			}
-			ClearRightDragCandidate();
-			if (!element.CapturePointer(e.Pointer))
-			{
-				App.Logger.LogInformation("Right drag: pointer capture declined.");
-				return;
-			}
+			// The list/grid may take pointer capture itself when handling a normal
+			// right-click. Observe routed movement at the layout instead of competing
+			// for capture (which can cancel the candidate before the first move).
 			App.Logger.LogInformation("Right drag: pointer armed.");
 			rightDragCandidate = element;
 			rightDragPointer = e.Pointer;
@@ -40,7 +38,7 @@ namespace Files.App.Views.Layouts
 
 		private async void RightDragPointerMoved(object sender, PointerRoutedEventArgs e)
 		{
-			if (rightDragCandidate is not { } element || !ReferenceEquals(sender, element) ||
+			if (rightDragCandidate is not { } element ||
 				rightDragPointer?.PointerId != e.Pointer.PointerId)
 				return;
 			var point = e.GetCurrentPoint(element);
@@ -52,11 +50,12 @@ namespace Files.App.Views.Layouts
 			// DIPs; a small normal right-click movement must not initiate a drag.
 			if (Math.Abs(point.Position.X - rightDragStart.X) < 8 && Math.Abs(point.Position.Y - rightDragStart.Y) < 8)
 				return;
-			if (GetItemFromElement(element) is not { } item)
+			if (!AllowItemDrag || IsRenamingItem || element is FrameworkElement { IsLoaded: false } || GetItemFromElement(element) is not { } item)
 			{
 				ClearRightDragCandidate();
 				return;
 			}
+			App.Logger.LogInformation("Right drag: movement threshold reached.");
 			var selection = SelectedItems.Contains(item) ? SelectedItems.ToArray() : new[] { item };
 			if (selection.Any(x => x.IsRecycleBinItem || x.IsShortcut || x.IsLinkItem || !RightDragDropTarget.IsOrdinaryPath(x.ItemPath)))
 			{
@@ -96,17 +95,25 @@ namespace Files.App.Views.Layouts
 
 		private void ClearRightDragCandidate()
 		{
-			var element = rightDragCandidate;
-			var pointer = rightDragPointer;
 			rightDragCandidate = null;
 			rightDragPointer = null;
-			if (element is not null && pointer is not null)
-				element.ReleasePointerCapture(pointer);
 		}
 
 		private void RightDragPointerEnded(object sender, PointerRoutedEventArgs e)
 		{
-			if (ReferenceEquals(sender, rightDragCandidate) && rightDragPointer?.PointerId == e.Pointer.PointerId)
+			if (rightDragPointer?.PointerId == e.Pointer.PointerId)
+			{
+				App.Logger.LogInformation("Right drag: pending pointer ended.");
+				ClearRightDragCandidate();
+			}
+		}
+
+		private void RightDragPointerExited(object sender, PointerRoutedEventArgs e)
+		{
+			if (rightDragPointer?.PointerId != e.Pointer.PointerId)
+				return;
+			var position = e.GetCurrentPoint(this).Position;
+			if (position.X < 0 || position.Y < 0 || position.X >= ActualWidth || position.Y >= ActualHeight)
 				ClearRightDragCandidate();
 		}
 

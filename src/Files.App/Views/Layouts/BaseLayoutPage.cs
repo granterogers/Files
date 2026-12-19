@@ -64,6 +64,7 @@ namespace Files.App.Views.Layouts
 		private readonly PointerEventHandler rightDragPressedHandler;
 		private readonly PointerEventHandler rightDragMovedHandler;
 		private readonly PointerEventHandler rightDragEndedHandler;
+		private readonly PointerEventHandler rightDragExitedHandler;
 		public event PropertyChangedEventHandler? PropertyChanged;
 
 		protected NavigationArguments? navigationArguments;
@@ -344,6 +345,11 @@ namespace Files.App.Views.Layouts
 			rightDragPressedHandler = RightDragPointerPressed;
 			rightDragMovedHandler = RightDragPointerMoved;
 			rightDragEndedHandler = RightDragPointerEnded;
+			rightDragExitedHandler = RightDragPointerExited;
+			AddHandler(UIElement.PointerMovedEvent, rightDragMovedHandler, true);
+			AddHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler, true);
+			AddHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler, true);
+			AddHandler(UIElement.PointerExitedEvent, rightDragExitedHandler, true);
 			ItemManipulationModel = new ItemManipulationModel();
 
 			HookBaseEvents();
@@ -1658,10 +1664,6 @@ namespace Files.App.Views.Layouts
 
 			UninitializeDrag(container);
 			container.AddHandler(UIElement.PointerPressedEvent, rightDragPressedHandler, true);
-			container.AddHandler(UIElement.PointerMovedEvent, rightDragMovedHandler, true);
-			container.AddHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler, true);
-			container.AddHandler(UIElement.PointerCaptureLostEvent, rightDragEndedHandler, true);
-			container.AddHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler, true);
 			container.DragStarting += RightDragStarting;
 			container.ContextRequested += RightDragContextRequested;
 			if ((item.PrimaryItemAttribute == StorageItemTypes.Folder && !StorageTrashBinService.IsUnderTrashBin(item.ItemPath))
@@ -1680,10 +1682,6 @@ namespace Files.App.Views.Layouts
 			if (ReferenceEquals(rightDragCandidate, element))
 				ClearRightDragCandidate();
 			element.RemoveHandler(UIElement.PointerPressedEvent, rightDragPressedHandler);
-			element.RemoveHandler(UIElement.PointerMovedEvent, rightDragMovedHandler);
-			element.RemoveHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler);
-			element.RemoveHandler(UIElement.PointerCaptureLostEvent, rightDragEndedHandler);
-			element.RemoveHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler);
 			element.DragStarting -= RightDragStarting;
 			element.ContextRequested -= RightDragContextRequested;
 			element.AllowDrop = false;
@@ -1698,6 +1696,10 @@ namespace Files.App.Views.Layouts
 				return;
 
 			isDisposed = true;
+			RemoveHandler(UIElement.PointerMovedEvent, rightDragMovedHandler);
+			RemoveHandler(UIElement.PointerReleasedEvent, rightDragEndedHandler);
+			RemoveHandler(UIElement.PointerCanceledEvent, rightDragEndedHandler);
+			RemoveHandler(UIElement.PointerExitedEvent, rightDragExitedHandler);
 			ClearRightDragCandidate();
 			rightDragSession?.Dispose();
 			UnhookBaseEvents();

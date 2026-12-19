@@ -73,6 +73,10 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path -LiteralPath $env:PACKAGE_DIR) { Remove-Item -LiteralPath $env:PACKAGE_DIR -Recurse -Force }
+      - name: Restore solution for a fresh package
+        if: steps.reuse-package.outcome != 'success'
+        shell: pwsh
+        run: msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet
       - name: Generate ephemeral development certificate
         if: steps.reuse-package.outcome != 'success'
         shell: pwsh
