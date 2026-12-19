@@ -6,6 +6,7 @@ $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.json') -Raw | C
 $results = Join-Path $cfg.root 'results'
 Start-Transcript -Path (Join-Path $results 'standard-user-transcript.log') -Force
 $exitCode = 1
+$diagnosticOnly = $false
 $filesProcess = $null
 $wadProcess = $null
 $appiumProcess = $null
@@ -21,6 +22,58 @@ try {
         throw 'Worker did not retain the original interactive logon.'
     }
     Write-Host "Running interactive tests as standard user $env:USERNAME in session $((Get-Process -Id $PID).SessionId)."
+
+Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class FilesCiWorkerToken {
+  [StructLayout(LayoutKind.Sequential)]
+  struct Label { public IntPtr Sid; public uint Attributes; }
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr t);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr t, int kind, IntPtr value, uint length, out uint needed);
+  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ConvertStringSidToSid(string value, out IntPtr sid);
+  [DllImport("advapi32.dll")] static extern uint GetLengthSid(IntPtr sid);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+  [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint n);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool SetTokenInformation(IntPtr t, int kind, ref Label value, uint length);
+  static int ReadInt(IntPtr t, int kind) {
+    IntPtr p = Marshal.AllocHGlobal(4);
+    try { uint needed; if (!GetTokenInformation(t,kind,p,4,out needed)) throw new Win32Exception(); return Marshal.ReadInt32(p); }
+    finally { Marshal.FreeHGlobal(p); }
+  }
+  public static int[] Read() {
+    IntPtr t; if (!OpenProcessToken(GetCurrentProcess(),8,out t)) throw new Win32Exception();
+    try {
+      uint length; GetTokenInformation(t,25,IntPtr.Zero,0,out length);
+      IntPtr p = Marshal.AllocHGlobal((int)length);
+      try {
+        if (!GetTokenInformation(t,25,p,length,out length)) throw new Win32Exception();
+        var label = (Label)Marshal.PtrToStructure(p,typeof(Label));
+        int count = Marshal.ReadByte(GetSidSubAuthorityCount(label.Sid));
+        int rid = Marshal.ReadInt32(GetSidSubAuthority(label.Sid,(uint)(count-1)));
+        return new int[] { ReadInt(t,20), ReadInt(t,18), rid };
+      } finally { Marshal.FreeHGlobal(p); }
+    } finally { CloseHandle(t); }
+  }
+  public static void Lower() {
+    IntPtr t, sid = IntPtr.Zero; if (!OpenProcessToken(GetCurrentProcess(),0x88,out t)) throw new Win32Exception();
+    try {
+      if (!ConvertStringSidToSid("S-1-16-8192",out sid)) throw new Win32Exception();
+      var label = new Label { Sid=sid, Attributes=0x20 };
+      if (!SetTokenInformation(t,25,ref label,(uint)Marshal.SizeOf(typeof(Label))+GetLengthSid(sid))) throw new Win32Exception();
+    } finally { if (sid != IntPtr.Zero) LocalFree(sid); CloseHandle(t); }
+  }
+}
+"@
+    $state = [FilesCiWorkerToken]::Read()
+    if ($state[2] -gt 8192) { [FilesCiWorkerToken]::Lower() }
+    $state = [FilesCiWorkerToken]::Read()
+    if ($state[2] -ne 8192) { throw 'Worker is not medium integrity.' }
+    Write-Host "Worker elevation flag $($state[0]), integrity RID $($state[2])."
 
     # The elevated install registered the packages for this runner identity.
     # Reuse registration in the reduced-privilege worker.
@@ -148,8 +201,10 @@ public static class DragPackageIdentity {
     while (!(Test-Path -LiteralPath $approval) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
     if (!(Test-Path -LiteralPath $approval)) { throw 'Supervisor did not verify the actual app token.' }
     $verified = Get-Content -LiteralPath $approval -Raw | ConvertFrom-Json
-    if (!$verified.ok -or $verified.pid -ne $filesProcess.Id) { throw "App token verification failed: $($verified.error)" }
-    Write-Host 'Supervisor verified the actual Files token; continuing unprivileged.'
+    if ($verified.pid -ne $filesProcess.Id -or (!$verified.ok -and !$verified.diagnosticAllowed)) { throw "App token verification failed: $($verified.error)" }
+    $diagnosticOnly = !$verified.ok
+    if ($diagnosticOnly) { Write-Warning 'Diagnostic-only interaction: medium integrity, non-admin but elevated-token flag retained. CI cannot report a verified pass.' }
+    else { Write-Host 'Supervisor verified the actual non-elevated Files token.' }
     $dll = Get-ChildItem (Join-Path $cfg.root 'tests') -Recurse -Filter Files.InteractionTests.dll | Select-Object -First 1
     if (!$dll) { throw 'The interaction test assembly was not found.' }
     & $cfg.dotnet $dll.FullName --filter 'FullyQualifiedName~RightDragTests' --report-trx --report-trx-filename right-drag.trx --results-directory $results
@@ -185,6 +240,10 @@ finally {
             Write-Host 'Test passed but no valid native drop trace was captured; result is not verified.'
             $exitCode = 1
         }
+    }
+    if ($diagnosticOnly -and $exitCode -eq 0) {
+        Write-Host 'Diagnostic gesture/filesystem assertions passed, but the elevated-token flag prevents a verified pass.'
+        $exitCode = 3
     }
     Stop-Transcript | Out-Null
     Set-Content -LiteralPath (Join-Path $results 'worker-exit-code.tmp') -Value $exitCode

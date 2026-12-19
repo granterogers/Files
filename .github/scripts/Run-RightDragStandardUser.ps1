@@ -75,7 +75,22 @@ public static class FilesCiTokenVerifier {
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool GetTokenInformation(IntPtr token, int informationClass, out int value, uint size, out uint needed);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    public static string Verify(int pid, string expectedPackage, string expectedSid) {
+    [DllImport("advapi32.dll", SetLastError=true, EntryPoint="GetTokenInformation")]
+    static extern bool ReadTokenBuffer(IntPtr token, int informationClass, IntPtr value, uint size, out uint needed);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint n);
+    static int Integrity(IntPtr token) {
+        uint length;
+        ReadTokenBuffer(token, 25, IntPtr.Zero, 0, out length);
+        IntPtr buffer = Marshal.AllocHGlobal((int)length);
+        try {
+            if (!ReadTokenBuffer(token, 25, buffer, length, out length)) throw new Win32Exception();
+            IntPtr sid = Marshal.ReadIntPtr(buffer);
+            int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+            return Marshal.ReadInt32(GetSidSubAuthority(sid,(uint)(count-1)));
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    public static int Verify(int pid, string expectedPackage, string expectedSid) {
         IntPtr process = OpenProcess(0x1000, false, pid);
         if (process == IntPtr.Zero) throw new Win32Exception();
         IntPtr token = IntPtr.Zero;
@@ -98,8 +113,13 @@ public static class FilesCiTokenVerifier {
                 if (principal.IsInRole(WindowsBuiltInRole.Administrator))
                     throw new InvalidOperationException("Files process has administrator membership.");
             }
-            if (elevated != 0) throw new InvalidOperationException("Files process has an elevated token.");
-            return "Verified non-admin, non-elevated package process.";
+            int integrity = Integrity(token);
+            Console.WriteLine("Files integrity RID: " + integrity);
+            if (integrity != 8192) throw new InvalidOperationException("Files process is not medium integrity.");
+            // Return the elevation flag. An inherited elevated flag prohibits a
+            // verified result, but a medium, non-admin process may collect
+            // diagnostic traces on this disposable runner.
+            return elevated;
         } finally {
             if (token != IntPtr.Zero) CloseHandle(token);
             CloseHandle(process);
@@ -121,11 +141,15 @@ public static class FilesCiTokenVerifier {
         if ($process.HasExited -and $process.ExitCode -ne 0) { throw "Basic User launch failed: $($process.ExitCode)" }
         if ((Test-Path -LiteralPath $appPidFile) -and !(Test-Path -LiteralPath $approval)) {
             $appPid = [int](Get-Content -LiteralPath $appPidFile -Raw).Trim()
-            $check = @{ pid = $appPid; ok = $false; error = $null }
+            $check = @{ pid = $appPid; ok = $false; diagnosticAllowed = $false; error = $null }
             try {
                 if ((Get-Process -Id $appPid).SessionId -ne (Get-Process -Id $PID).SessionId) { throw 'Files session mismatch.' }
-                Write-Host ([FilesCiTokenVerifier]::Verify($appPid, $pkg.PackageFullName, $sid))
-                $check.ok = $true
+                $elevation = [FilesCiTokenVerifier]::Verify($appPid, $pkg.PackageFullName, $sid)
+                $check.ok = $elevation -eq 0
+                $check.diagnosticAllowed = $elevation -ne 0
+                if ($check.diagnosticAllowed) {
+                    Write-Warning 'Medium-integrity non-admin Files retains elevated-token flag; diagnostic only, no verified result permitted.'
+                } else { Write-Host 'Verified non-admin, non-elevated medium-integrity Files process.' }
             } catch {
                 $check.error = $_.Exception.Message
                 Write-Warning "Actual Files token: $($check.error)"
@@ -138,6 +162,7 @@ public static class FilesCiTokenVerifier {
     if (!(Test-Path -LiteralPath $resultFile)) { throw 'Basic User worker did not produce a result before timeout.' }
     $result = (Get-Content -LiteralPath $resultFile -Raw).Trim()
     if ($result -ne '0') { throw "Standard-user interaction test exited with code $result." }
+    if (!(Test-Path -LiteralPath $approval) -or !(Get-Content -LiteralPath $approval -Raw | ConvertFrom-Json).ok) { throw 'Verification gate: non-elevated Files token was not established.' }
 }
 finally {
     Get-ChildItem -LiteralPath $results -Force -ErrorAction SilentlyContinue | Copy-Item -Destination $ResultsDir -Recurse -Force
