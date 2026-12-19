@@ -1,0 +1,191 @@
+name: Right-drag real desktop logon probe
+
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths: ['.github/workflows/right-drag-real-desktop-probe.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 6
+    steps:
+      - name: Verify a fresh standard-user desktop through existing local RDP
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub runner only.' }
+          $root = "C:\FilesRealDesktopProbe-$env:GITHUB_RUN_ID"
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $account = 'FilesDesktopProbe'
+          $qualified = "$env:COMPUTERNAME\$account"
+          $task = 'FilesRealDesktopProbe'
+          $client = $null
+          $created = $false
+          $credentialSaved = $false
+          try {
+              # Never enable RDP, change firewall rules, turn off NLA, or expose an
+              # external listener. Probe only the pre-existing local service.
+              $port = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp').PortNumber
+              Write-Host "RDP port $port; session $((Get-Process -Id $PID).SessionId)"
+              & quser.exe
+              $global:LASTEXITCODE = 0
+              if (!(Test-NetConnection -ComputerName 127.0.0.1 -Port $port -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+                  throw 'No existing loopback RDP listener; nothing was enabled.'
+              }
+              $password = 'A!9' + [Guid]::NewGuid().ToString('N') + 'z'
+              Write-Host "::add-mask::$password"
+              $user = New-LocalUser -Name $account -Password (ConvertTo-SecureString $password -AsPlainText -Force) -Description 'Disposable desktop probe'
+              $created = $true
+              foreach ($sid in 'S-1-5-32-545','S-1-5-32-555') {
+                  $group = Get-LocalGroup -SID $sid
+                  if (!(Get-LocalGroupMember -Group $group.Name | Where-Object SID -eq $user.SID)) {
+                      Add-LocalGroupMember -Group $group.Name -Member $qualified
+                  }
+              }
+              $grant = "*$($user.SID.Value):(OI)(CI)M"
+              & icacls.exe $root /grant $grant | Out-Null
+              if ($LASTEXITCODE) { throw 'Staging ACL failed.' }
+              $worker = Join-Path $root 'worker.ps1'
+              @'
+              $ErrorActionPreference = 'Stop'
+              $result = Join-Path $PSScriptRoot 'worker-result.json'
+              $info = [ordered]@{ user = $null; admin = $null; elevation = $null; integrity = $null; session = $null; logon = $null; window = $false; input = $false; error = $null }
+              try {
+                  Add-Type -TypeDefinition @"
+              using System;
+              using System.ComponentModel;
+              using System.Runtime.InteropServices;
+              public static class DesktopProbeToken {
+                [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+                [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr p);
+                [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+                [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr t, int k, IntPtr p, uint n, out uint needed);
+                [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr p);
+                [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr p,uint n);
+                [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+                public static int[] Read() {
+                  IntPtr t; if(!OpenProcessToken(GetCurrentProcess(),8,out t)) throw new Win32Exception();
+                  try {
+                    uint n; IntPtr p=Marshal.AllocHGlobal(4); int elevated;
+                    try { if(!GetTokenInformation(t,20,p,4,out n)) throw new Win32Exception(); elevated=Marshal.ReadInt32(p); }
+                    finally { Marshal.FreeHGlobal(p); }
+                    GetTokenInformation(t,25,IntPtr.Zero,0,out n); p=Marshal.AllocHGlobal((int)n);
+                    try { if(!GetTokenInformation(t,25,p,n,out n)) throw new Win32Exception(); IntPtr sid=Marshal.ReadIntPtr(p); int count=Marshal.ReadByte(GetSidSubAuthorityCount(sid)); return new int[]{elevated,Marshal.ReadInt32(GetSidSubAuthority(sid,(uint)(count-1)))}; }
+                    finally { Marshal.FreeHGlobal(p); }
+                  } finally { CloseHandle(t); }
+                }
+              }
+              "@
+                  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+                  $info.user = $identity.Name
+                  $info.admin = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+                  $state = [DesktopProbeToken]::Read()
+                  $info.elevation = $state[0]
+                  $info.integrity = $state[1]
+                  $info.session = (Get-Process -Id $PID).SessionId
+                  $info.logon = (& whoami.exe /logonid | Out-String).Trim()
+                  $expected = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'expected.json') -Raw | ConvertFrom-Json
+                  if ($identity.User.Value -ne $expected.sid -or $info.admin -or $info.elevation -ne 0 -or $info.integrity -ne 8192 -or $info.session -eq $expected.parentSession -or $info.session -eq 0) {
+                      throw 'Worker is not a fresh, non-elevated standard-user desktop session.'
+                  }
+                  Add-Type -AssemblyName System.Windows.Forms
+                  Add-Type -AssemblyName System.Drawing
+                  $form = New-Object Windows.Forms.Form
+                  $form.Text = 'Disposable right-button input probe'
+                  $form.Size = New-Object Drawing.Size(420,220)
+                  $form.StartPosition = 'CenterScreen'
+                  $form.TopMost = $true
+                  $button = New-Object Windows.Forms.Button
+                  $button.Text = 'Right click test'
+                  $button.Dock = 'Fill'
+                  $form.Controls.Add($button)
+                  $script:received = $false
+                  $button.Add_MouseDown({ if ($_.Button -eq [Windows.Forms.MouseButtons]::Right) { $script:received = $true } })
+                  $form.Show()
+                  $form.Activate()
+                  $info.window = ($form.Handle -ne [IntPtr]::Zero)
+                  for ($i=0; $i -lt 20 -and !$script:received; $i++) {
+                      [Windows.Forms.Application]::DoEvents()
+                      Start-Sleep -Milliseconds 300
+                      $pt = $button.PointToScreen([Drawing.Point]::new([int]($button.Width/2),[int]($button.Height/2)))
+                      [Windows.Forms.Cursor]::Position = $pt
+                      [DesktopProbeToken]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
+                      [DesktopProbeToken]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
+                      [Windows.Forms.Application]::DoEvents()
+                  }
+                  $info.input = $script:received
+                  $form.Dispose()
+                  if (!$info.input) { throw 'Right-button input was not received.' }
+              } catch { $info.error = $_.Exception.Message }
+              finally {
+                  $info | ConvertTo-Json | Set-Content -LiteralPath "$result.tmp"
+                  Move-Item -LiteralPath "$result.tmp" -Destination $result -Force
+              }
+              '@ | Set-Content -LiteralPath $worker
+              @{ sid = $user.SID.Value; parentSession = (Get-Process -Id $PID).SessionId } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'expected.json')
+              $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$worker`""
+              $trigger = New-ScheduledTaskTrigger -AtLogOn -User $qualified
+              $principal = New-ScheduledTaskPrincipal -UserId $qualified -LogonType Interactive -RunLevel Limited
+              Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Principal $principal | Out-Null
+              # Use Windows' normal local RDP client, with default certificate
+              # verification and NLA. Credentials are ephemeral and removed.
+              & cmdkey.exe "/generic:TERMSRV/localhost" "/user:$qualified" "/pass:$password" | Out-Null
+              if ($LASTEXITCODE) { throw 'Could not save temporary local client credential.' }
+              $credentialSaved = $true
+              $rdp = Join-Path $root 'local.rdp'
+              @(
+                  "full address:s:localhost:$port"
+                  "username:s:$qualified"
+                  'prompt for credentials:i:0'
+                  'enablecredsspsupport:i:1'
+                  'authentication level:i:1'
+                  'desktopwidth:i:1280'
+                  'desktopheight:i:800'
+                  'redirectclipboard:i:0'
+                  'redirectprinters:i:0'
+                  'drivestoredirect:s:'
+              ) | Set-Content -LiteralPath $rdp -Encoding Unicode
+              $client = Start-Process mstsc.exe -ArgumentList "`"$rdp`"" -PassThru
+              $result = Join-Path $root 'worker-result.json'
+              $deadline = (Get-Date).AddSeconds(90)
+              while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+              & quser.exe
+              $global:LASTEXITCODE = 0
+              if (!(Test-Path -LiteralPath $result)) {
+                  throw 'No fresh desktop worker ran; local RDP may be unsupported or require user interaction.'
+              }
+              $raw = Get-Content -LiteralPath $result -Raw
+              Write-Host $raw
+              $data = $raw | ConvertFrom-Json
+              if ($data.error -or $data.admin -or $data.elevation -ne 0 -or $data.integrity -ne 8192 -or !$data.window -or !$data.input) {
+                  throw 'The fresh standard-user GUI/input probe did not pass.'
+              }
+              Write-Host 'Verified genuine standard-user desktop and physical right-button event.'
+          } finally {
+              if ($client -and !$client.HasExited) { Stop-Process -Id $client.Id -ErrorAction SilentlyContinue }
+              if ($credentialSaved) { & cmdkey.exe '/delete:TERMSRV/localhost' | Out-Null }
+              Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+              if ($created) { Remove-LocalUser -Name $account -ErrorAction SilentlyContinue }
+              try {
+                  Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; StartTime=(Get-Date).AddMinutes(-5)} -ErrorAction Stop |
+                    Select-Object -First 15 TimeCreated,Id,Message | Format-List | Out-File (Join-Path $root 'session-events.txt')
+              } catch { Write-Host "Session diagnostics unavailable: $_" }
+          }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: real-desktop-probe-${{ matrix.image }}
+          path: |
+            C:\FilesRealDesktopProbe-${{ github.run_id }}\worker-result.json
+            C:\FilesRealDesktopProbe-${{ github.run_id }}\session-events.txt
+          if-no-files-found: ignore
+          retention-days: 7
