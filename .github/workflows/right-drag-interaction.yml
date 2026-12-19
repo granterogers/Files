@@ -51,10 +51,10 @@ jobs:
         id: reuse-check
         shell: pwsh
         run: |
-          $candidate = '0010102dd38f9d23a57bf66ae7f05929b836842b'
+          $candidate = 'ad3de437068755014d133011ca7f97a1d5ef5016'
           git fetch --no-tags --depth=1 origin $candidate
           if ($LASTEXITCODE -eq 0) {
-            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/workflows/right-drag-runner-probe.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1' ':!tests/Files.InteractionTests/SessionManager.cs'
+            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/workflows/right-drag-runner-probe.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1' ':!tests/Files.InteractionTests/SessionManager.cs' ':!tests/Files.InteractionTests/Tests/RightDragTests.cs'
             if ($LASTEXITCODE -eq 0) { 'eligible=true' >> $env:GITHUB_OUTPUT }
           }
           exit 0
@@ -65,7 +65,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
-          run-id: 50518555558
+          run-id: 50541989158
           name: FilesDev-right-drag-x64-experimental
           path: ${{ env.PACKAGE_DIR }}
       - name: Clean package directory before a fresh build

@@ -3,7 +3,9 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Xml.Linq;
 using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -28,7 +30,7 @@ namespace Files.InteractionTests.Tests
 			TestHelper.NavigateToPath(root);
 			try
 			{
-				TestHelper.ContextClickElementByName("CancelSource");
+				RightClickFolder("CancelSource");
 				TestHelper.WaitForElementByName("Open in new tab");
 				TestHelper.SendEscKey();
 				TestHelper.WaitUntilElementGoneByName("Open in new tab");
@@ -43,6 +45,7 @@ namespace Files.InteractionTests.Tests
 				TestHelper.SendEscKey();
 				Thread.Sleep(400);
 				AssertUntouched(root, target, "EscapeSource");
+				Assert.AreEqual(0, Directory.GetFileSystemEntries(target).Length, "Cancellation must leave the destination completely empty.");
 
 				Drag("CopySource");
 				AssertUntouched(root, target, "CopySource");
@@ -77,14 +80,62 @@ namespace Files.InteractionTests.Tests
 			}
 		}
 
+		// WinAppDriver can find a WinUI item by name yet return HTTP 500 from
+		// /element/{id}/location. Its page source still exposes the item's visible
+		// screen rectangle. Use the exact, unique ItemName TextBlock rather than
+		// hard-coded coordinates or the centre of the full details row.
+		private static (int X, int Y) GetFolderPoint(string name)
+		{
+			var deadline = DateTime.UtcNow.AddSeconds(20);
+			while (DateTime.UtcNow < deadline)
+			{
+				var source = XDocument.Parse(SessionManager.Session.PageSource);
+				var matches = source.Descendants("Text")
+					.Where(e => (string)e.Attribute("AutomationId") == "ItemName" &&
+						(string)e.Attribute("Name") == name &&
+						(string)e.Attribute("IsOffscreen") == "False" &&
+						(string)e.Attribute("IsEnabled") == "True")
+					.ToArray();
+				if (matches.Length == 1)
+				{
+					var item = matches[0];
+					if (int.TryParse((string)item.Attribute("x"), out int x) &&
+						int.TryParse((string)item.Attribute("y"), out int y) &&
+						int.TryParse((string)item.Attribute("width"), out int width) &&
+						int.TryParse((string)item.Attribute("height"), out int height) &&
+						width > 0 && height > 0)
+						return (x + width / 2, y + height / 2);
+				}
+				Thread.Sleep(200);
+			}
+			throw new TimeoutException($"No unique visible rectangle for fixture folder '{name}'.");
+		}
+
+		private static void EnsureFilesForeground()
+		{
+			var handle = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE")
+				?? SessionManager.Session.CurrentWindowHandle;
+			var expected = new IntPtr(Convert.ToInt64(handle, 16));
+			WaitFor(() => PInvoke.GetForegroundWindow().Value == expected, "Files main window to be foreground");
+		}
+
+		private static void RightClickFolder(string name)
+		{
+			var (x, y) = GetFolderPoint(name);
+			EnsureFilesForeground();
+			Console.WriteLine($"Right click on '{name}' at ({x}, {y}).");
+			MoveMouse(x, y);
+			Thread.Sleep(150);
+			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTDOWN);
+			try { Thread.Sleep(100); }
+			finally { SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP); }
+		}
+
 		private static void Drag(string name)
 		{
-			var source = TestHelper.GetElementByName(name);
-			var destination = TestHelper.GetElementByName("Destination");
-			var x = source.Location.X + source.Size.Width / 2;
-			var y = source.Location.Y + source.Size.Height / 2;
-			var targetX = destination.Location.X + destination.Size.Width / 2;
-			var targetY = destination.Location.Y + destination.Size.Height / 2;
+			var (x, y) = GetFolderPoint(name);
+			var (targetX, targetY) = GetFolderPoint("Destination");
+			EnsureFilesForeground();
 			Console.WriteLine($"Right drag from ({x}, {y}) to ({targetX}, {targetY}).");
 			MoveMouse(x, y);
 			Thread.Sleep(150);
@@ -115,6 +166,7 @@ namespace Files.InteractionTests.Tests
 			int width = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN);
 			int height = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN);
 			Assert.IsTrue(width > 1 && height > 1);
+			Assert.IsTrue(x >= 0 && x < width && y >= 0 && y < height, $"Input point ({x}, {y}) is outside the primary desktop.");
 			INPUT input = default;
 			input.type = INPUT_TYPE.INPUT_MOUSE;
 			input.Anonymous.mi.dx = (int)Math.Round(x * 65535.0 / (width - 1));
