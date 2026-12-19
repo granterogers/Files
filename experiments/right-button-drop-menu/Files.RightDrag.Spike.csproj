@@ -7,4 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Files.App/Helpers/RightDragSession.cs" Link="RightDragSession.cs" />
+  </ItemGroup>
 </Project>

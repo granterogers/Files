@@ -1,4 +1,5 @@
 using Files.RightDrag.Spike;
+using Files.App.Helpers;
 
 int checks = 0;
 void Check(bool condition, string name)
@@ -49,4 +50,21 @@ var first = race.TryExecuteAsync(DropEffect.Copy, SlowExecute);
 var second = race.TryExecuteAsync(DropEffect.Move, SlowExecute);
 release.SetResult();
 Check(await first && !await second && raceCalls == 1, "concurrent menu commands execute only once");
+
+Check(RightDragSession.Begin([]) is null, "empty payload rejected");
+Check(RightDragSession.Begin([@"C:\file.txt", " "]) is null, "invalid payload rejected without partial selection");
+string[] selection = [@"C:\one.txt", @"C:\two.txt"];
+using var session = RightDragSession.Begin(selection)!;
+selection[0] = @"C:\changed.txt";
+Check(RightDragSession.Peek(session.Token)!.SequenceEqual([@"C:\one.txt", @"C:\two.txt"]), "selection frozen at drag start");
+Check(RightDragSession.Begin([@"C:\other.txt"]) is null, "simultaneous source session rejected");
+Check(RightDragSession.Peek("untrusted-token") is null && RightDragSession.Claim("untrusted-token") is null, "unknown token cannot access or consume payload");
+var candidates = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => RightDragSession.Claim(session.Token))));
+Check(candidates.Count(x => x is not null) == 1, "exactly one target can claim a session");
+Check(RightDragSession.Peek(session.Token) is null, "claimed token cannot be replayed");
+using var fresh = RightDragSession.Begin([@"C:\fresh.txt"])!;
+session.Dispose();
+Check(RightDragSession.Peek(fresh.Token) is not null, "stale source cleanup cannot clear a new session");
+fresh.Dispose();
+Check(RightDragSession.Claim(fresh.Token) is null, "cancelled source cannot be claimed");
 Console.WriteLine($"{checks} checks passed. No filesystem operations performed.");
