@@ -1,0 +1,105 @@
+name: Right-drag Windows runner probe
+
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths:
+      - '.github/workflows/right-drag-runner-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 8
+    steps:
+      - name: Probe real interactive standard-user launch
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'right-drag-probe'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $parent = [Security.Principal.WindowsPrincipal]::new($identity)
+          $sid = $identity.User.Value
+          & icacls.exe $root /grant "*${sid}:(OI)(CI)M" | Out-Null
+          if ($LASTEXITCODE) { throw 'Could not grant access to the probe directory.' }
+          Write-Host "Runner user: $($identity.Name); admin: $($parent.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)); session: $((Get-Process -Id $PID).SessionId)"
+          Write-Host "UAC EnableLUA: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').EnableLUA)"
+          Write-Host "Parent logon ID:"
+          & whoami.exe /logonid
+          & runas.exe /showtrustlevels
+          $global:LASTEXITCODE = 0
+          $worker = Join-Path $root 'probe.ps1'
+          @'
+          param([string]$Output)
+          $ErrorActionPreference = 'Stop'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          $info = [ordered]@{
+              user = $identity.Name
+              admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+              session = (Get-Process -Id $PID).SessionId
+              logon = (& whoami.exe /logonid | Out-String).Trim()
+              gui = $false
+              error = $null
+          }
+          try {
+              Add-Type -AssemblyName System.Windows.Forms
+              $form = [Windows.Forms.Form]::new()
+              $handle = $form.Handle
+              $info.gui = $handle -ne [IntPtr]::Zero
+              $form.Dispose()
+          } catch {
+              $info.error = $_.Exception.Message
+          } finally {
+              $info | ConvertTo-Json | Set-Content -LiteralPath $Output
+          }
+          '@ | Set-Content -LiteralPath $worker
+          $exe = "$PSHOME\powershell.exe"
+          $baseline = Join-Path $root 'baseline.json'
+          & $exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Output $baseline
+          $baselineInfo = Get-Content -LiteralPath $baseline -Raw | ConvertFrom-Json
+          Write-Host "Baseline: $(Get-Content -LiteralPath $baseline -Raw)"
+          function Test-Result([string]$name, [string]$result) {
+              $deadline = (Get-Date).AddSeconds(40)
+              while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+              if (!(Test-Path -LiteralPath $result)) { Write-Warning "$name did not produce a result"; return $false }
+              $raw = Get-Content -LiteralPath $result -Raw
+              Write-Host "${name}: $raw"
+              $data = $raw | ConvertFrom-Json
+              return (!$data.admin -and $data.gui -and $data.user -eq $baselineInfo.user -and $data.session -eq $baselineInfo.session -and $data.logon -eq $baselineInfo.logon)
+          }
+          $result = Join-Path $root 'safer.json'
+          $command = "& '$worker' -Output '$result'"
+          $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+          $safer = Start-Process -FilePath runas.exe -ArgumentList ('/trustlevel:0x20000 "' + $exe + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded + '"') -PassThru
+          $saferOK = Test-Result 'RunAs Basic User' $result
+          if (!$safer.HasExited) { Stop-Process -Id $safer.Id -Force -ErrorAction SilentlyContinue }
+          $result = Join-Path $root 'task.json'
+          $task = 'FilesRightDragProbe-' + $env:GITHUB_RUN_ID
+          $action = New-ScheduledTaskAction -Execute $exe -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$worker`" -Output `"$result`""
+          $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
+          $taskOK = $false
+          try {
+              Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+              Start-ScheduledTask -TaskName $task
+              $taskOK = Test-Result 'Limited interactive scheduled task' $result
+          } catch { Write-Warning "Scheduled task launch failed: $_" }
+          finally { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
+          Write-Host "Basic User same-session non-admin GUI: $saferOK"
+          Write-Host "Limited task same-session non-admin GUI: $taskOK"
+          if (!$saferOK -and !$taskOK) { throw 'No tested same-logon standard-user GUI launch worked on this image.' }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: runner-probe-${{ matrix.image }}
+          path: ${{ runner.temp }}/right-drag-probe/*.json
+          if-no-files-found: ignore
+          retention-days: 7
