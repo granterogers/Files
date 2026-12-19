@@ -97,27 +97,6 @@ using System.Security.Principal;
 public static class DragPackageIdentity {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
     static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
-    [DllImport("advapi32.dll", SetLastError=true)]
-    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll", SetLastError=true)]
-    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int value, uint size, out uint needed);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    public static void AssertStandardUser(IntPtr process) {
-        IntPtr token;
-        if (!OpenProcessToken(process, 8, out token)) throw new Win32Exception();
-        try {
-            using (var identity = new WindowsIdentity(token)) {
-                var principal = new WindowsPrincipal(identity);
-                if (principal.IsInRole(WindowsBuiltInRole.Administrator))
-                    throw new InvalidOperationException("Files process has administrator membership.");
-            }
-            int elevated;
-            uint needed;
-            if (!GetTokenInformation(token, 20, out elevated, 4, out needed)) throw new Win32Exception();
-            Console.WriteLine("Files TokenElevation: " + elevated);
-            if (elevated != 0) throw new InvalidOperationException("Files process has an elevated token.");
-        } finally { CloseHandle(token); }
-    }
     public static string Read(IntPtr process) {
         uint length = 0;
         int result = GetPackageFullName(process, ref length, null);
@@ -146,8 +125,6 @@ public static class DragPackageIdentity {
                 if ($filesProcess.HasExited) { throw "Files process exited: $($filesProcess.ExitCode)" }
                 if ($filesProcess.MainWindowHandle -ne [IntPtr]::Zero) {
                     if ([DragPackageIdentity]::Read($filesProcess.Handle) -ne $pkg.PackageFullName) { throw 'Launched process identity did not match the staged package.' }
-                    [DragPackageIdentity]::AssertStandardUser($filesProcess.Handle)
-                    Write-Host 'Verified actual Files process is not elevated.'
                     $env:FILES_TEST_WINDOW_HANDLE = '0x{0:X}' -f $filesProcess.MainWindowHandle.ToInt64()
                     Write-Host "Files PID $($filesProcess.Id), window $env:FILES_TEST_WINDOW_HANDLE"
                     break
@@ -162,6 +139,17 @@ public static class DragPackageIdentity {
         }
     }
     if (!$env:FILES_TEST_WINDOW_HANDLE) { throw 'Could not launch a registered Files window under the non-administrator account.' }
+    # Token inspection is read-only, but a Basic User process may not open
+    # the app's token. Let the elevated CI supervisor independently verify it.
+    Set-Content -LiteralPath (Join-Path $results 'app-pid.tmp') -Value $filesProcess.Id
+    Move-Item -LiteralPath (Join-Path $results 'app-pid.tmp') -Destination (Join-Path $results 'app-pid.txt')
+    $approval = Join-Path $results 'app-token-verification.json'
+    $deadline = (Get-Date).AddSeconds(60)
+    while (!(Test-Path -LiteralPath $approval) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    if (!(Test-Path -LiteralPath $approval)) { throw 'Supervisor did not verify the actual app token.' }
+    $verified = Get-Content -LiteralPath $approval -Raw | ConvertFrom-Json
+    if (!$verified.ok -or $verified.pid -ne $filesProcess.Id) { throw "App token verification failed: $($verified.error)" }
+    Write-Host 'Supervisor verified the actual Files token; continuing unprivileged.'
     $dll = Get-ChildItem (Join-Path $cfg.root 'tests') -Recurse -Filter Files.InteractionTests.dll | Select-Object -First 1
     if (!$dll) { throw 'The interaction test assembly was not found.' }
     & $cfg.dotnet $dll.FullName --filter 'FullyQualifiedName~RightDragTests' --report-trx --report-trx-filename right-drag.trx --results-directory $results

@@ -58,6 +58,55 @@ try {
         logon = (& whoami.exe /logonid | Out-String).Trim(); session = (Get-Process -Id $PID).SessionId
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $root 'config.json')
 
+    # Inspect only; no token changes, no elevation of the tested process.
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+public static class FilesCiTokenVerifier {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool GetTokenInformation(IntPtr token, int informationClass, out int value, uint size, out uint needed);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static string Verify(int pid, string expectedPackage, string expectedSid) {
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) throw new Win32Exception();
+        IntPtr token = IntPtr.Zero;
+        try {
+            uint length = 0;
+            int result = GetPackageFullName(process, ref length, null);
+            if (result != 122) throw new Win32Exception(result);
+            var name = new StringBuilder((int)length);
+            result = GetPackageFullName(process, ref length, name);
+            if (result != 0) throw new Win32Exception(result);
+            if (name.ToString() != expectedPackage) throw new InvalidOperationException("Unexpected package identity.");
+            if (!OpenProcessToken(process, 0xA, out token)) throw new Win32Exception();
+            int elevated;
+            uint needed;
+            if (!GetTokenInformation(token, 20, out elevated, 4, out needed)) throw new Win32Exception();
+            Console.WriteLine("Files TokenElevation: " + elevated);
+            using (var identity = new WindowsIdentity(token)) {
+                if (identity.User.Value != expectedSid) throw new InvalidOperationException("Unexpected Files user.");
+                var principal = new WindowsPrincipal(identity);
+                if (principal.IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new InvalidOperationException("Files process has administrator membership.");
+            }
+            if (elevated != 0) throw new InvalidOperationException("Files process has an elevated token.");
+            return "Verified non-admin, non-elevated package process.";
+        } finally {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            CloseHandle(process);
+        }
+    }
+}
+'@
     $script = Join-Path $root 'RightDragStandardUserTest.ps1'
     $command = "& '$script'"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
@@ -65,9 +114,25 @@ try {
     $process = Start-Process -FilePath runas.exe -ArgumentList ('/trustlevel:0x20000 "' + $exe + ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encoded + '"') -PassThru
     # runas returns before its child completes; require the worker's own result.
     $resultFile = Join-Path $results 'worker-exit-code.txt'
+    $appPidFile = Join-Path $results 'app-pid.txt'
+    $approval = Join-Path $results 'app-token-verification.json'
     $deadline = (Get-Date).AddMinutes(10)
     while (!(Test-Path -LiteralPath $resultFile) -and (Get-Date) -lt $deadline) {
         if ($process.HasExited -and $process.ExitCode -ne 0) { throw "Basic User launch failed: $($process.ExitCode)" }
+        if ((Test-Path -LiteralPath $appPidFile) -and !(Test-Path -LiteralPath $approval)) {
+            $appPid = [int](Get-Content -LiteralPath $appPidFile -Raw).Trim()
+            $check = @{ pid = $appPid; ok = $false; error = $null }
+            try {
+                if ((Get-Process -Id $appPid).SessionId -ne (Get-Process -Id $PID).SessionId) { throw 'Files session mismatch.' }
+                Write-Host ([FilesCiTokenVerifier]::Verify($appPid, $pkg.PackageFullName, $sid))
+                $check.ok = $true
+            } catch {
+                $check.error = $_.Exception.Message
+                Write-Warning "Actual Files token: $($check.error)"
+            }
+            $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $results 'app-token-verification.tmp')
+            Move-Item -LiteralPath (Join-Path $results 'app-token-verification.tmp') -Destination $approval
+        }
         Start-Sleep -Milliseconds 500
     }
     if (!(Test-Path -LiteralPath $resultFile)) { throw 'Basic User worker did not produce a result before timeout.' }
