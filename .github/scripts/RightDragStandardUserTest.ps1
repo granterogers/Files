@@ -1,6 +1,6 @@
 # Copyright (c) Files Community
 # Licensed under the MIT License.
-# Invoked with the non-administrator account created on the disposable runner.
+# Invoked with reduced privileges in the disposable runner's existing desktop session.
 $ErrorActionPreference = 'Stop'
 $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.json') -Raw | ConvertFrom-Json
 $results = Join-Path $cfg.root 'results'
@@ -17,15 +17,19 @@ try {
     }
     Write-Host "Running interactive tests as standard user $env:USERNAME in session $((Get-Process -Id $PID).SessionId)."
 
-    # The elevated install staged these packages machine-wide. Register them for
-    # this test user; do not change the app's elevation or drag/drop policy.
+    # The elevated install registered the packages for this runner identity.
+    # Reuse registration in the reduced-privilege worker.
     foreach ($family in $cfg.frameworks) {
         if (!(Get-AppxPackage | Where-Object PackageFamilyName -eq $family)) {
             try { Add-AppxPackage -RegisterByFamilyName -MainPackage $family }
             catch { Write-Warning "Could not register $family : $_" }
         }
     }
-    try { Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family }
+    try {
+        if (!(Get-AppxPackage -Name FilesDev | Where-Object PackageFamilyName -eq $cfg.family)) {
+            Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family
+        }
+    }
     catch {
         Write-Warning "Registration failed; trying the staged MSIX bundle: $_"
         $pkg = Get-ChildItem (Join-Path $cfg.root 'package') -Recurse -Include *.msixbundle, *.msix | Where-Object { $_.DirectoryName -notmatch '\\Dependencies\\' } | Select-Object -First 1
