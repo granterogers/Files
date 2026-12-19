@@ -1,4 +1,4 @@
-# Experimental compile-only validation for the right-button drop feature.
+# Compile and standalone safety validation for the experimental right-button drop feature.
 name: Right-drag development build
 
 on:
@@ -27,6 +27,14 @@ jobs:
       - name: Compile Files
         shell: pwsh
         run: msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Debug -p:Platform=x64 -p:AppxBundle=Never -p:GenerateAppxPackageOnBuild=false -v:quiet -clp:ErrorsOnly
-      - name: Run isolated gesture and choice checks
+  checks:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Run gesture, choice, session and Windows path-safety checks
         shell: pwsh
         run: dotnet run --project experiments/right-button-drop-menu/Files.RightDrag.Spike.csproj

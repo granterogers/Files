@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Files.App/Helpers/RightDragSession.cs" Link="RightDragSession.cs" />
+    <Compile Include="../../src/Files.App/Helpers/RightDragPathPolicy.cs" Link="RightDragPathPolicy.cs" />
   </ItemGroup>
 </Project>

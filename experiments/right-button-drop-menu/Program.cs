@@ -67,4 +67,5 @@ session.Dispose();
 Check(RightDragSession.Peek(fresh.Token) is not null, "stale source cleanup cannot clear a new session");
 fresh.Dispose();
 Check(RightDragSession.Claim(fresh.Token) is null, "cancelled source cannot be claimed");
-Console.WriteLine($"{checks} checks passed. No filesystem operations performed.");
+PathPolicyChecks.Run(Check);
+Console.WriteLine($"{checks} checks passed. No Files copy/move/link operations or live UI tested.");
