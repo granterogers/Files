@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 60
     env:
       PACKAGE_DIR: '${{ github.workspace }}\artifacts\AppxPackages\'
-      CERT_PATH: '${{ runner.temp }}\RightDragTest.pfx'
+      CERT_PATH: '${{ github.workspace }}\.github\workflows\RightDragTest.pfx'
     steps:
       - uses: actions/checkout@v6
       - uses: microsoft/setup-msbuild@v3
