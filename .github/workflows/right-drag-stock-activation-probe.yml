@@ -1,0 +1,32 @@
+name: Stock Windows packaged app activation probe
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths:
+      - '.github/workflows/right-drag-stock-activation-probe.yml'
+      - '.github/scripts/Probe-StockActivation.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  activation:
+    runs-on: windows-11-arm
+    timeout-minutes: 6
+    env:
+      PROBE_DIR: 'C:\FilesActivationProbe-${{ github.run_id }}'
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test existing Microsoft-signed application activation as a standard user
+        shell: powershell
+        run: ./.github/scripts/Probe-StockActivation.ps1 -Root "$env:PROBE_DIR"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stock-activation-probe-diagnostics
+          path: |
+            ${{ env.PROBE_DIR }}\worker.log
+            ${{ env.PROBE_DIR }}\worker-result.json
+            ${{ env.PROBE_DIR }}\verified-token.json
+            ${{ env.PROBE_DIR }}\activation-events.log
+          if-no-files-found: ignore
+          retention-days: 7
