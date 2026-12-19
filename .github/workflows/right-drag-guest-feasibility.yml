@@ -1,0 +1,39 @@
+name: Right-drag independent guest feasibility
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths: ['.github/workflows/right-drag-guest-feasibility.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read-only check of virtualization and storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Processor:"
+          lscpu | grep -E 'Architecture|CPU\(s\)|Virtualization|Hypervisor' || true
+          echo "Memory:"
+          free -h
+          echo "Storage:"
+          df -h / "$RUNNER_TEMP"
+          echo "Existing KVM device:"
+          if test -e /dev/kvm; then
+            ls -l /dev/kvm
+            if test -r /dev/kvm && test -w /dev/kvm; then
+              echo "KVM accessible to job user"
+            else
+              echo "KVM not directly accessible"
+            fi
+          else
+            echo "No KVM device"
+          fi
+          echo "Existing VM tooling:"
+          command -v qemu-system-x86_64 || true
+          command -v qemu-img || true
+          command -v virsh || true
+          echo "Read-only feasibility probe only. No VM provisioned, no OS downloaded, no configuration changed."
