@@ -126,7 +126,12 @@ public static class RightDragDesktopAccess
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
         throw 'Standard-user interaction test timed out.'
     }
-    if ($process.ExitCode -ne 0) { throw "Standard-user interaction test exited with code $($process.ExitCode)." }
+    # PowerShell may not expose ExitCode for a worker launched with another
+    # user's credentials. Require the explicit result written by the worker.
+    $resultFile = Join-Path $results 'worker-exit-code.txt'
+    if (!(Test-Path -LiteralPath $resultFile)) { throw 'Standard-user worker exited without a result.' }
+    $result = (Get-Content -LiteralPath $resultFile -Raw).Trim()
+    if ($result -ne '0') { throw "Standard-user interaction test exited with code $result." }
 }
 finally {
     Get-ChildItem -LiteralPath $results -Force -ErrorAction SilentlyContinue | Copy-Item -Destination $ResultsDir -Recurse -Force

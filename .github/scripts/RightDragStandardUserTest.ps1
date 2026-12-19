@@ -8,6 +8,8 @@ Start-Transcript -Path (Join-Path $results 'standard-user-transcript.log') -Forc
 $exitCode = 1
 $wadProcess = $null
 $appiumProcess = $null
+$wadOutput = $null
+$wadError = $null
 try {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -39,12 +41,26 @@ try {
     $env:APPIUM_HOME = Join-Path $cfg.root 'appium-home'
     $env:FILES_TEST_APPIUM_URL = 'http://127.0.0.1:4725'
     $env:FILES_TEST_WAD_URL = 'http://127.0.0.1:4723'
-    $wadProcess = Start-Process -FilePath $cfg.wad -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $results 'winappdriver.log') -RedirectStandardError (Join-Path $results 'winappdriver-error.log')
+    # WinAppDriver exits when its console input reaches EOF ("Press ENTER
+    # to exit"). Keep a redirected input pipe open for the driver's lifetime,
+    # and drain stdout/stderr asynchronously so a busy driver cannot deadlock.
+    $wadInfo = [Diagnostics.ProcessStartInfo]::new()
+    $wadInfo.FileName = $cfg.wad
+    $wadInfo.UseShellExecute = $false
+    $wadInfo.CreateNoWindow = $true
+    $wadInfo.RedirectStandardInput = $true
+    $wadInfo.RedirectStandardOutput = $true
+    $wadInfo.RedirectStandardError = $true
+    $wadProcess = [Diagnostics.Process]::Start($wadInfo)
+    $wadOutput = $wadProcess.StandardOutput.ReadToEndAsync()
+    $wadError = $wadProcess.StandardError.ReadToEndAsync()
     $appiumLog = Join-Path $results 'right-drag-appium.log'
     $appiumProcess = Start-Process -FilePath $cfg.node -ArgumentList "`"$($cfg.appium)`" --address 127.0.0.1 --port 4725 --log `"$appiumLog`"" -PassThru -WindowStyle Hidden
     foreach ($url in @($env:FILES_TEST_WAD_URL, $env:FILES_TEST_APPIUM_URL)) {
         $ready = $false
         for ($i = 0; $i -lt 60; $i++) {
+            if ($wadProcess.HasExited) { throw "WinAppDriver exited before the test: $($wadProcess.ExitCode)." }
+            if ($appiumProcess.HasExited) { throw "Appium exited before the test: $($appiumProcess.ExitCode)." }
             try {
                 $response = Invoke-WebRequest -Uri "$url/status" -UseBasicParsing -TimeoutSec 2
                 if ($response.StatusCode -eq 200) { $ready = $true; break }
@@ -62,6 +78,13 @@ finally {
     foreach ($process in @($appiumProcess, $wadProcess)) {
         if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
     }
+    if ($wadProcess) { $wadProcess.WaitForExit(5000) | Out-Null }
+    if ($wadOutput -and $wadOutput.IsCompleted) {
+        $wadOutput.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $results 'winappdriver.log')
+    }
+    if ($wadError -and $wadError.IsCompleted) {
+        $wadError.GetAwaiter().GetResult() | Set-Content -LiteralPath (Join-Path $results 'winappdriver-error.log')
+    }
     $pkg = Get-AppxPackage -Name FilesDev | Select-Object -First 1
     if ($pkg) {
         $local = Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalState"
@@ -75,6 +98,7 @@ finally {
         Write-Host 'Test passed but no unprivileged Files log was captured; result is not verified.'
         $exitCode = 1
     }
+    Set-Content -LiteralPath (Join-Path $results 'worker-exit-code.txt') -Value $exitCode
     Stop-Transcript | Out-Null
 }
 exit $exitCode

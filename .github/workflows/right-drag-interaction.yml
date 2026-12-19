@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: right-drag-interaction-${{ github.ref }}
@@ -42,10 +43,42 @@ jobs:
       - name: Build interaction tests
         shell: pwsh
         run: msbuild tests/Files.InteractionTests/Files.InteractionTests.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -v:quiet -clp:ErrorsOnly
+      # Optional CI-only retry optimization: the previous run built an identical
+      # app package but failed before UI interaction. Only reuse it when every
+      # file other than these explicitly listed test-harness files is unchanged.
+      # A missing/expired artifact or any app change falls back to a fresh build.
+      - name: Check whether the previous development package is reusable
+        id: reuse-check
+        shell: pwsh
+        run: |
+          $candidate = '0f57b3b718dfb6e160979075adfe824e7e409c19'
+          git fetch --no-tags --depth=1 origin $candidate
+          if ($LASTEXITCODE -eq 0) {
+            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1'
+            if ($LASTEXITCODE -eq 0) { 'eligible=true' >> $env:GITHUB_OUTPUT }
+          }
+          exit 0
+      - name: Download identical previously built development package
+        if: steps.reuse-check.outputs.eligible == 'true'
+        id: reuse-package
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50492155639
+          name: FilesDev-right-drag-x64-experimental
+          path: ${{ env.PACKAGE_DIR }}
+      - name: Clean package directory before a fresh build
+        if: steps.reuse-package.outcome != 'success'
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath $env:PACKAGE_DIR) { Remove-Item -LiteralPath $env:PACKAGE_DIR -Recurse -Force }
       - name: Generate ephemeral development certificate
+        if: steps.reuse-package.outcome != 'success'
         shell: pwsh
         run: ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination "$env:CERT_PATH"
       - name: Build signed development package
+        if: steps.reuse-package.outcome != 'success'
         shell: pwsh
         run: |
           msbuild src/Files.App/Files.App.csproj -t:Build `
@@ -56,6 +89,7 @@ jobs:
             -p:PackageCertificateKeyFile="$env:CERT_PATH" -p:PackageCertificatePassword="" `
             -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
       - name: Export public certificate only
+        if: steps.reuse-package.outcome != 'success'
         shell: pwsh
         run: |
           $cert = Get-PfxCertificate -FilePath "$env:CERT_PATH"
