@@ -36,4 +36,21 @@ jobs:
           command -v qemu-system-x86_64 || true
           command -v qemu-img || true
           command -v virsh || true
-          echo "Read-only feasibility probe only. No VM provisioned, no OS downloaded, no configuration changed."
+          echo "Test KVM API using the runner's existing kvm group for a single process (no permission or configuration changes):"
+          sudo -n -u "$(id -un)" -g kvm python3 - <<'PY'
+          import os, fcntl
+          dev = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+          try:
+              version = fcntl.ioctl(dev, 0xAE00, 0)
+              print("KVM API version:", version)
+              if version != 12:
+                  raise RuntimeError("Unexpected KVM API version")
+              vm = fcntl.ioctl(dev, 0xAE01, 0)
+              try:
+                  print("KVM_CREATE_VM succeeded; empty test object created.")
+              finally:
+                  os.close(vm)
+          finally:
+              os.close(dev)
+          PY
+          echo "Empty VM object closed. No guest OS downloaded or installed, no persistent configuration changed."
