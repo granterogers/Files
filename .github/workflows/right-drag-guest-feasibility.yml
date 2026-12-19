@@ -66,7 +66,7 @@ jobs:
           test -S "$work/tpm/swtpm.sock"
           # No KVM, no privileged QEMU, no host passthrough, no guest network,
           # no externally exposed VNC/RDP, no UAC or signing workarounds.
-          qemu-system-x86_64 -accel tcg,thread=multi -machine q35,smm=on -cpu max -m 8192 -smp 4 \
+          qemu-system-x86_64 -S -accel tcg,thread=multi -machine q35,smm=on -cpu max -m 8192 -smp 4 \
             -global driver=cfi.pflash01,property=secure,value=on \
             -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
             -drive if=pflash,format=raw,unit=1,file="$work/vars.fd" \
@@ -81,7 +81,7 @@ jobs:
           for n in {1..30}; do [[ -S "$work/qmp.sock" ]] && break; kill -0 "$qemu_pid"; sleep 1; done
           test -S "$work/qmp.sock"
           python3 - <<'PY'
-          import socket, json, time, pathlib, subprocess
+          import socket, json, time, pathlib, subprocess, hashlib
           s = socket.socket(socket.AF_UNIX)
           s.settimeout(15)
           s.connect("qmp.sock")
@@ -108,25 +108,47 @@ jobs:
           print("Guest status:", command("query-status"), flush=True)
           print("Virtual TPM:", command("query-tpm"), flush=True)
           evidence = pathlib.Path("evidence").resolve()
+          # The previous probe saw the DVD prompt only after it expired:
+          # the very same screenshot contained the firmware's "No bootable option".
+          # Start the vCPUs only after QMP is ready, then sample changed frames
+          # rapidly until the prompt is acknowledged. Never send input at setup.
+          command("cont")
+          deadline = time.monotonic() + 540
+          boot_deadline = time.monotonic() + 90
+          acknowledged = False
           success = False
-          for i in range(23):
-              time.sleep(20 if i else 3)
-              screenshot = evidence / f"screen-{i:02}.ppm"
-              command("screendump", {"filename": str(screenshot)})
-              result = subprocess.run(["tesseract", str(screenshot), "stdout"], text=True, capture_output=True, timeout=25)
+          last_digest = None
+          i = 0
+          scratch = pathlib.Path("current-screen.ppm").resolve()
+          while time.monotonic() < deadline:
+              if not acknowledged and time.monotonic() > boot_deadline:
+                  raise SystemExit("No live DVD boot prompt detected within 90 seconds")
+              command("screendump", {"filename": str(scratch)})
+              pixels = scratch.read_bytes()
+              digest = hashlib.sha256(pixels).digest()
+              if digest == last_digest:
+                  time.sleep(0.15 if not acknowledged else 2)
+                  continue
+              last_digest = digest
+              result = subprocess.run(["tesseract", str(scratch), "stdout", "--psm", "11"], text=True, capture_output=True, timeout=15, check=True)
               ocr = result.stdout
-              (evidence / f"screen-{i:02}.txt").write_text(ocr)
+              normalized = " ".join(ocr.lower().split())
+              # Preserve changed frames only, including the frame that drives input.
+              (evidence / f"screen-{i:03}.ppm").write_bytes(pixels)
+              (evidence / f"screen-{i:03}.txt").write_text(ocr)
               print(f"Screen {i}: {ocr.strip()[:600]}", flush=True)
-              normalized = ocr.lower()
+              i += 1
               if ("windows 11 setup" in normalized or "windows setup" in normalized) and any(x in normalized for x in ("language", "keyboard", "install", "time and currency")):
                   print("Windows installation GUI detected. No installation attempted.", flush=True)
                   success = True
                   break
-              if "press any key" in normalized and ("cd" in normalized or "dvd" in normalized):
-                  command("human-monitor-command", {"command-line": "sendkey ret"})
-              elif i < 3 and not normalized.strip():
-                  # Respond only during early firmware boot to the boot-media prompt.
-                  command("human-monitor-command", {"command-line": "sendkey ret"})
+              if "no bootable option" in normalized or "boot maintenance manager" in normalized:
+                  raise SystemExit("Firmware returned to boot manager; no further input attempted")
+              if not acknowledged and "press any key" in normalized and "boot from" in normalized and ("cd" in normalized or "dvd" in normalized):
+                  command("send-key", {"keys": [{"type": "qcode", "data": "ret"}], "hold-time": 100})
+                  acknowledged = True
+                  print("Acknowledged live DVD boot prompt using QMP send-key", flush=True)
+              time.sleep(0.15 if not acknowledged else 2)
           command("quit")
           if not success:
               raise SystemExit("Windows installer GUI not verified in software-emulation time budget")
