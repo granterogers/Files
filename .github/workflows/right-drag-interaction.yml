@@ -10,6 +10,9 @@ on:
       - 'src/Files.App/Views/Layouts/BaseLayoutPage*.cs'
       - 'tests/Files.InteractionTests/Tests/RightDragTests.cs'
       - 'tests/Files.InteractionTests/NativeMethods.txt'
+      - 'tests/Files.InteractionTests/SessionManager.cs'
+      - '.github/scripts/Run-RightDragStandardUser.ps1'
+      - '.github/scripts/RightDragStandardUserTest.ps1'
   workflow_dispatch:
 
 permissions:
@@ -83,39 +86,15 @@ jobs:
           else { Add-AppxPackage -Path $pkg.FullName }
       - name: Set desktop resolution
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - name: Install Appium
-        shell: pwsh
+      - name: Run focused test as a standard Windows user
+        shell: powershell
         run: |
-          npm install --global appium@3
-          appium driver install --source=npm appium-windows-driver@6
-      - name: Run focused right-drag interaction test
-        shell: pwsh
-        run: |
-          $dll = Get-ChildItem tests/Files.InteractionTests/bin -Recurse -Filter Files.InteractionTests.dll | Select-Object -First 1
-          if (!$dll) { throw 'The interaction test assembly was not found.' }
-          Start-Process -FilePath 'appium.cmd' -ArgumentList '--log',"$env:RUNNER_TEMP\right-drag-appium.log" -WindowStyle Hidden
-          dotnet $dll.FullName --filter 'FullyQualifiedName~RightDragTests' --report-trx --report-trx-filename right-drag.trx --results-directory "$env:RUNNER_TEMP\right-drag-results"
-      - if: always()
-        name: Collect development app logs and failure screenshot
-        shell: pwsh
-        run: |
-          $pkg = Get-AppxPackage -Name FilesDev | Select-Object -First 1
-          $dir = Join-Path $env:RUNNER_TEMP 'right-drag-results'
-          New-Item -ItemType Directory -Path $dir -Force | Out-Null
-          if ($pkg) {
-            $local = Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalState"
-            Get-ChildItem -LiteralPath $local -Filter 'debug_*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination $dir -Force
-          }
-          foreach ($name in @('right-drag-failure.png','right-drag-ui.xml')) {
-            $file = Join-Path $env:TEMP $name
-            if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $dir -Force }
-          }
+          ./.github/scripts/Run-RightDragStandardUser.ps1 -PackageDir "$env:PACKAGE_DIR" -TestBin "$env:GITHUB_WORKSPACE\tests\Files.InteractionTests\bin" -ResultsDir "$env:RUNNER_TEMP\right-drag-results"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: right-drag-interaction-diagnostics
           path: |
-            ${{ runner.temp }}/right-drag-appium.log
             ${{ runner.temp }}/right-drag-results
           if-no-files-found: ignore
           retention-days: 7
