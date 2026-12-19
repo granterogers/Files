@@ -7,50 +7,135 @@ on:
 permissions:
   contents: read
 jobs:
-  inspect:
+  boot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 35
     steps:
-      - name: Read-only check of virtualization and storage
+      - name: Install QEMU and standard firmware from Ubuntu repositories
         shell: bash
         run: |
           set -euo pipefail
-          echo "Processor:"
-          lscpu | grep -E 'Architecture|CPU\(s\)|Virtualization|Hypervisor' || true
-          echo "Memory:"
-          free -h
-          echo "Storage:"
-          df -h / "$RUNNER_TEMP"
-          echo "Existing KVM device:"
-          if test -e /dev/kvm; then
-            ls -l /dev/kvm
-            if test -r /dev/kvm && test -w /dev/kvm; then
-              echo "KVM accessible to job user"
-            else
-              echo "KVM not directly accessible"
-            fi
-          else
-            echo "No KVM device"
-          fi
-          echo "Existing VM tooling:"
-          command -v qemu-system-x86_64 || true
-          command -v qemu-img || true
-          command -v virsh || true
-          echo "Test KVM API using the runner's existing kvm group for a single process (no permission or configuration changes):"
-          sudo -n -u "$(id -un)" -g kvm python3 - <<'PY'
-          import os, fcntl
-          dev = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
-          try:
-              version = fcntl.ioctl(dev, 0xAE00, 0)
-              print("KVM API version:", version)
-              if version != 12:
-                  raise RuntimeError("Unexpected KVM API version")
-              vm = fcntl.ioctl(dev, 0xAE01, 0)
-              try:
-                  print("KVM_CREATE_VM succeeded; empty test object created.")
-              finally:
-                  os.close(vm)
-          finally:
-              os.close(dev)
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm tesseract-ocr
+          qemu-system-x86_64 --version
+          test -r /usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+          test -r /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+      - name: Download and identify official Windows 11 evaluation installation media
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/windows-guest"
+          mkdir -p "$work/evidence" "$work/tpm"
+          df -h "$work"
+          # Microsoft Evaluation Center (US English x64, Enterprise).
+          # Boot installation media only. No installation, account registration, or license acceptance.
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 900 \
+            'https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&country=us&culture=en-us' \
+            --output "$work/windows.iso"
+          python3 - "$work/windows.iso" <<'PY'
+          import sys, pathlib
+          p = pathlib.Path(sys.argv[1])
+          if p.stat().st_size < 1024**3:
+              raise SystemExit("Download is too small to be Windows installation media")
+          with p.open("rb") as f:
+              f.seek(16 * 2048 + 1)
+              descriptor = f.read(5)
+          if descriptor != b'CD001':
+              raise SystemExit("Download does not contain expected ISO9660 descriptor")
+          print("ISO size:", p.stat().st_size)
           PY
-          echo "Empty VM object closed. No guest OS downloaded or installed, no persistent configuration changed."
+          sha256sum "$work/windows.iso" > "$work/evidence/iso-sha256.txt"
+      - name: Boot isolated Windows installer using software emulation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/windows-guest"
+          cd "$work"
+          cleanup() {
+            if [[ -n "${qemu_pid:-}" ]]; then kill "$qemu_pid" 2>/dev/null || true; fi
+            if [[ -n "${tpm_pid:-}" ]]; then kill "$tpm_pid" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd vars.fd
+          qemu-img create -f qcow2 guest.qcow2 64G
+          swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm/swtpm.sock" --log file="$work/evidence/tpm.log" &
+          tpm_pid=$!
+          for n in {1..30}; do [[ -S "$work/tpm/swtpm.sock" ]] && break; sleep 1; done
+          test -S "$work/tpm/swtpm.sock"
+          # No KVM, no privileged QEMU, no host passthrough, no guest network,
+          # no externally exposed VNC/RDP, no UAC or signing workarounds.
+          qemu-system-x86_64 -accel tcg,thread=multi -machine q35,smm=on -cpu max -m 8192 -smp 4 \
+            -global driver=cfi.pflash01,property=secure,value=on \
+            -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
+            -drive if=pflash,format=raw,unit=1,file="$work/vars.fd" \
+            -chardev socket,id=chrtpm,path="$work/tpm/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm \
+            -device tpm-tis,tpmdev=tpm0 \
+            -drive file="$work/guest.qcow2",format=qcow2,if=ide \
+            -drive file="$work/windows.iso",format=raw,media=cdrom,if=ide,readonly=on \
+            -boot once=d -display none -vga std -nic none -monitor none -serial none \
+            -qmp unix:"$work/qmp.sock",server=on,wait=off \
+            >"$work/evidence/qemu.log" 2>&1 &
+          qemu_pid=$!
+          for n in {1..30}; do [[ -S "$work/qmp.sock" ]] && break; kill -0 "$qemu_pid"; sleep 1; done
+          test -S "$work/qmp.sock"
+          python3 - <<'PY'
+          import socket, json, time, pathlib, subprocess
+          s = socket.socket(socket.AF_UNIX)
+          s.settimeout(15)
+          s.connect("qmp.sock")
+          stream = s.makefile("rwb")
+          def message():
+              line = stream.readline()
+              if not line:
+                  raise RuntimeError("QMP closed")
+              return json.loads(line)
+          def command(name, args=None):
+              req = {"execute": name}
+              if args is not None:
+                  req["arguments"] = args
+              stream.write(json.dumps(req).encode() + b"\n")
+              stream.flush()
+              while True:
+                  result = message()
+                  if "error" in result:
+                      raise RuntimeError(result["error"])
+                  if "return" in result:
+                      return result["return"]
+          print("QMP greeting:", message(), flush=True)
+          command("qmp_capabilities")
+          print("Guest status:", command("query-status"), flush=True)
+          print("Virtual TPM:", command("query-tpm"), flush=True)
+          evidence = pathlib.Path("evidence").resolve()
+          success = False
+          for i in range(23):
+              time.sleep(20 if i else 3)
+              screenshot = evidence / f"screen-{i:02}.ppm"
+              command("screendump", {"filename": str(screenshot)})
+              result = subprocess.run(["tesseract", str(screenshot), "stdout"], text=True, capture_output=True, timeout=25)
+              ocr = result.stdout
+              (evidence / f"screen-{i:02}.txt").write_text(ocr)
+              print(f"Screen {i}: {ocr.strip()[:600]}", flush=True)
+              normalized = ocr.lower()
+              if ("windows 11 setup" in normalized or "windows setup" in normalized) and any(x in normalized for x in ("language", "keyboard", "install", "time and currency")):
+                  print("Windows installation GUI detected. No installation attempted.", flush=True)
+                  success = True
+                  break
+              if "press any key" in normalized and ("cd" in normalized or "dvd" in normalized):
+                  command("human-monitor-command", {"command-line": "sendkey ret"})
+              elif i < 3 and not normalized.strip():
+                  # Respond only during early firmware boot to the boot-media prompt.
+                  command("human-monitor-command", {"command-line": "sendkey ret"})
+          command("quit")
+          if not success:
+              raise SystemExit("Windows installer GUI not verified in software-emulation time budget")
+          PY
+      - name: Upload installer boot evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-guest-boot-evidence
+          path: ${{ runner.temp }}/windows-guest/evidence/
+          retention-days: 3
+          if-no-files-found: ignore
