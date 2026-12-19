@@ -1,6 +1,6 @@
 # Copyright (c) Files Community
 # Licensed under the MIT License.
-# Invoked with the non-administrator account created on the disposable runner.
+# Invoked in Basic User mode under the disposable runner's existing logon.
 $ErrorActionPreference = 'Stop'
 $cfg = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.json') -Raw | ConvertFrom-Json
 $results = Join-Path $cfg.root 'results'
@@ -16,17 +16,25 @@ try {
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Refusing to run drag-and-drop tests as an administrator.'
     }
+    $logon = (& whoami.exe /logonid | Out-String).Trim()
+    if ($logon -ne $cfg.logon -or (Get-Process -Id $PID).SessionId -ne $cfg.session) {
+        throw 'Worker did not retain the original interactive logon.'
+    }
     Write-Host "Running interactive tests as standard user $env:USERNAME in session $((Get-Process -Id $PID).SessionId)."
 
-    # The elevated install staged these packages machine-wide. Register them for
-    # this test user; do not change the app's elevation or drag/drop policy.
+    # The elevated install registered the packages for this runner identity.
+    # Reuse registration in the reduced-privilege worker.
     foreach ($family in $cfg.frameworks) {
         if (!(Get-AppxPackage | Where-Object PackageFamilyName -eq $family)) {
             try { Add-AppxPackage -RegisterByFamilyName -MainPackage $family }
             catch { Write-Warning "Could not register $family : $_" }
         }
     }
-    try { Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family }
+    try {
+        if (!(Get-AppxPackage -Name FilesDev | Where-Object PackageFamilyName -eq $cfg.family)) {
+            Add-AppxPackage -RegisterByFamilyName -MainPackage $cfg.family
+        }
+    }
     catch {
         Write-Warning "Registration failed; trying the staged MSIX bundle: $_"
         $pkg = Get-ChildItem (Join-Path $cfg.root 'package') -Recurse -Include *.msixbundle, *.msix | Where-Object { $_.DirectoryName -notmatch '\\Dependencies\\' } | Select-Object -First 1
@@ -69,7 +77,7 @@ try {
         }
         if (!$ready) { throw "Driver did not start at $url." }
     }
-    # WAD's AUMID activation fails for a secondary logon on the hosted runner.
+    # Launch through the registered entry point under the verified Basic User token.
     # Start the registered full-trust app with the worker's own execution alias
     # instead, preserving its identity and standard-user token, then attach WAD.
     $pkg = Get-AppxPackage -Name FilesDev | Where-Object PackageFamilyName -eq $cfg.family | Select-Object -First 1
@@ -160,7 +168,8 @@ finally {
         Write-Host 'Test passed but no unprivileged Files log was captured; result is not verified.'
         $exitCode = 1
     }
-    Set-Content -LiteralPath (Join-Path $results 'worker-exit-code.txt') -Value $exitCode
     Stop-Transcript | Out-Null
+    Set-Content -LiteralPath (Join-Path $results 'worker-exit-code.tmp') -Value $exitCode
+    Move-Item -LiteralPath (Join-Path $results 'worker-exit-code.tmp') -Destination (Join-Path $results 'worker-exit-code.txt')
 }
 exit $exitCode

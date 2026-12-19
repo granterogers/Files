@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   interaction:
-    runs-on: windows-2025-vs2026
+    runs-on: windows-2025
     timeout-minutes: 60
     env:
       PACKAGE_DIR: '${{ github.workspace }}\artifacts\AppxPackages\'
@@ -39,10 +39,10 @@ jobs:
           global-json-file: global.json
       - name: Restore
         shell: pwsh
-        run: msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet
+        run: dotnet restore tests/Files.InteractionTests/Files.InteractionTests.csproj -p:Platform=x64 -p:Configuration=Release -v:quiet
       - name: Build interaction tests
         shell: pwsh
-        run: msbuild tests/Files.InteractionTests/Files.InteractionTests.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -v:quiet -clp:ErrorsOnly
+        run: dotnet build tests/Files.InteractionTests/Files.InteractionTests.csproj --no-restore -p:Configuration=Release -p:Platform=x64 -v:quiet -clp:ErrorsOnly
       # Optional CI-only retry optimization: the previous run built an identical
       # app package but failed before UI interaction. Only reuse it when every
       # file other than these explicitly listed test-harness files is unchanged.
@@ -54,7 +54,7 @@ jobs:
           $candidate = '0f57b3b718dfb6e160979075adfe824e7e409c19'
           git fetch --no-tags --depth=1 origin $candidate
           if ($LASTEXITCODE -eq 0) {
-            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1' ':!tests/Files.InteractionTests/SessionManager.cs'
+            git diff --quiet $candidate HEAD -- . ':!.github/workflows/right-drag-interaction.yml' ':!.github/workflows/right-drag-runner-probe.yml' ':!.github/scripts/Run-RightDragStandardUser.ps1' ':!.github/scripts/RightDragStandardUserTest.ps1' ':!tests/Files.InteractionTests/SessionManager.cs'
             if ($LASTEXITCODE -eq 0) { 'eligible=true' >> $env:GITHUB_OUTPUT }
           }
           exit 0
