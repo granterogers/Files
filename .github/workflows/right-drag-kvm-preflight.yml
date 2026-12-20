@@ -1,0 +1,82 @@
+name: Right-drag hardware guest preflight
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+    paths: ['.github/workflows/right-drag-kvm-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check hardware virtualisation and runner resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          lscpu
+          free -h
+          df -h "$RUNNER_TEMP"
+          id
+          test -c /dev/kvm || { echo "::error::KVM character device not exposed by this runner"; exit 1; }
+          stat -c 'Device %n permissions %A owner %U group %G' /dev/kvm
+          # Honor the existing device access rules. Do not chmod/chown or change UAC,
+          # platform configuration, or device permissions.
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            prefix=()
+          elif [[ "$(stat -c %G /dev/kvm)" == kvm ]]; then
+            prefix=(sudo -n -u "$(id -un)" -g kvm)
+          else
+            echo "::error::No permitted KVM access path"; exit 1
+          fi
+          "${prefix[@]}" python3 - <<'PY'
+          import os, fcntl
+          fd=os.open('/dev/kvm', os.O_RDWR | os.O_CLOEXEC)
+          version=fcntl.ioctl(fd, 0xae00, 0)
+          print('KVM API version:',version,flush=True)
+          assert version == 12
+          vm=fcntl.ioctl(fd, 0xae01, 0)
+          try:
+              print('KVM_CREATE_VM succeeded',flush=True)
+          finally:
+              os.close(vm)
+              os.close(fd)
+          PY
+      - name: Verify QEMU can start a hardware guest with no installed OS
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends qemu-system-x86
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            prefix=()
+          else
+            prefix=(sudo -n -u "$(id -un)" -g kvm)
+          fi
+          "${prefix[@]}" python3 - <<'PY'
+          import json, subprocess, time
+          p=subprocess.Popen(['qemu-system-x86_64','-machine','q35,accel=kvm','-cpu','host','-smp','2','-m','128','-nodefaults','-display','none','-nic','none','-monitor','none','-serial','none','-S','-qmp','stdio'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+          try:
+              print('QMP greeting:',p.stdout.readline().strip(),flush=True)
+              def qmp(command):
+                  p.stdin.write(json.dumps({'execute':command})+'\n'); p.stdin.flush()
+                  while True:
+                      line=p.stdout.readline()
+                      if not line: raise RuntimeError('QEMU stopped unexpectedly')
+                      data=json.loads(line)
+                      if 'error' in data: raise RuntimeError(data['error'])
+                      if 'return' in data: return data['return']
+              qmp('qmp_capabilities')
+              kvm=qmp('query-kvm'); print('query-kvm:',kvm,flush=True)
+              assert kvm['present'] and kvm['enabled'],kvm
+              qmp('cont'); time.sleep(2)
+              status=qmp('query-status'); print('query-status:',status,flush=True)
+              assert status['running']
+              qmp('quit')
+              assert p.wait(timeout=15)==0
+              print('Hardware-accelerated VM started; no guest OS, no networking, no external listener, no license acceptance.',flush=True)
+          finally:
+              if p.poll() is None: p.kill(); p.wait()
+          PY
