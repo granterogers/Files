@@ -9,6 +9,23 @@ concurrency:
   group: right-drag-vm-build-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  checks:
+    if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/feature/right-button-drop-menu'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Run existing gesture and Windows path-safety checks
+        shell: pwsh
+        run: |
+          dotnet run --project experiments/right-button-drop-menu/Files.RightDrag.Spike.csproj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
   build:
     if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/feature/right-button-drop-menu'
     runs-on: windows-2025-vs2026
@@ -106,7 +123,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   publish:
-    needs: build
+    needs: [build, checks]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -131,6 +148,10 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Refusing to replace an existing release: $tag"; exit 1
           fi
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --silent
+          if existing_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null)"; then
+            test "$existing_sha" = "$GITHUB_SHA"
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --silent
+          fi
           gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false --title "Experimental Files VM test $GITHUB_SHA" --notes "Unverified development build for a controlled interactive test; not a production release. Source SHA: $GITHUB_SHA. No private signing key is included."
           cat release/build.json >> "$GITHUB_STEP_SUMMARY"

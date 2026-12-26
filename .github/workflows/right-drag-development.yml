@@ -2,9 +2,6 @@
 name: Right-drag development build
 
 on:
-  push:
-    branches:
-      - feature/right-button-drop-menu
   workflow_dispatch:
 
 permissions:
