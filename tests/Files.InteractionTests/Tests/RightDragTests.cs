@@ -69,8 +69,7 @@ namespace Files.InteractionTests.Tests
 			}
 			catch
 			{
-				try { SessionManager.Session.GetScreenshot().SaveAsFile(Path.Combine(Path.GetTempPath(), "right-drag-failure.png")); } catch (Exception) { }
-				try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "right-drag-ui.xml"), SessionManager.Session.PageSource); } catch (Exception) { }
+				CaptureDiagnostics("right-drag-failure");
 				throw;
 			}
 			finally
@@ -78,6 +77,13 @@ namespace Files.InteractionTests.Tests
 				TestHelper.SendEscKey();
 				TestHelper.InvokeButtonById("Home");
 			}
+		}
+
+		private static void CaptureDiagnostics(string name)
+		{
+			var dir = Environment.GetEnvironmentVariable("FILES_TEST_DIAGNOSTICS_DIR") ?? Path.GetTempPath();
+			try { SessionManager.Session.GetScreenshot().SaveAsFile(Path.Combine(dir, name + ".png")); } catch (Exception) { }
+			try { File.WriteAllText(Path.Combine(dir, name == "right-drag-failure" ? "right-drag-ui.xml" : name + ".xml"), SessionManager.Session.PageSource); } catch (Exception) { }
 		}
 
 		// WinAppDriver can find a WinUI item by name yet return HTTP 500 from
@@ -159,6 +165,7 @@ namespace Files.InteractionTests.Tests
 			TestHelper.WaitForElementByName("Copy to Destination");
 			TestHelper.WaitForElementByName("Move to Destination");
 			TestHelper.WaitForElementByName("Create link in Destination");
+			if (name == "CopySource") CaptureDiagnostics("right-drag-menu");
 		}
 
 		private static unsafe void MoveMouse(int x, int y)

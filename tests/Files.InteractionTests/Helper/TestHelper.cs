@@ -19,7 +19,7 @@ namespace Files.InteractionTests.Helper
 		/// profile so test runs never touch personal folders such as Desktop or Documents.
 		/// SessionManager creates it when the test run starts and deletes it when it ends.
 		/// </summary>
-		public static readonly string TestDataRootPath = @"C:\Temp\Files.InteractionTests";
+		public static readonly string TestDataRootPath = Environment.GetEnvironmentVariable("FILES_TEST_DATA_ROOT") ?? @"C:\Temp\Files.InteractionTests";
 
 		public static ICollection<AppiumElement> GetElementsOfType(string elementType)
 		{

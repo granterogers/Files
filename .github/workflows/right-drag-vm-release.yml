@@ -1,0 +1,136 @@
+name: Build exact right-drag VM test release
+on:
+  push:
+    branches: [feature/right-button-drop-menu]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: right-drag-vm-build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/feature/right-button-drop-menu'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v3
+      - uses: NuGet/setup-nuget@v3
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build self-contained x64 interaction tests
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Source SHA mismatch' }
+          $root = Join-Path $env:RUNNER_TEMP 'vm-release'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          dotnet publish tests/Files.InteractionTests/Files.InteractionTests.csproj -p:Configuration=Release -p:Platform=x64 -r win-x64 --self-contained true -o "$root/tests" -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE -or !(Test-Path "$root/tests/Files.InteractionTests.exe")) { throw 'Test publish failed' }
+      - name: Build development x64 package
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'vm-release'
+          $out = Join-Path $root 'package'
+          $cert = Join-Path $env:RUNNER_TEMP 'vm-build-only.pfx'
+          msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet
+          if ($LASTEXITCODE) { throw 'Restore failed' }
+          ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination $cert
+          try {
+            msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly "-p:AppxPackageDir=$out\" -p:AppxPackageSigningEnabled=true "-p:PackageCertificateKeyFile=$cert" -p:PackageCertificatePassword="" -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
+            if ($LASTEXITCODE) { throw 'Package build failed' }
+          } finally {
+            Remove-Item -LiteralPath $cert -Force -ErrorAction SilentlyContinue
+          }
+          $bundles = @(Get-ChildItem $out -Recurse -Filter '*.msixbundle')
+          if ($bundles.Count -ne 1) { throw 'Expected exactly one MSIX bundle' }
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter MakeAppx.exe | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$makeappx) { throw 'MakeAppx not found' }
+          & $makeappx.FullName unbundle /p $bundles[0].FullName /d "$root/unbundled" /o
+          if ($LASTEXITCODE) { throw 'MSIX unbundle failed' }
+          $apps = @(Get-ChildItem "$root/unbundled" -Filter '*_x64.msix')
+          if ($apps.Count -ne 1) { throw 'Expected exactly one x64 main package' }
+          & $makeappx.FullName unpack /p $apps[0].FullName /d "$root/app" /o
+          if ($LASTEXITCODE) { throw 'MSIX unpack failed' }
+          [xml]$manifest = Get-Content "$root/app/AppxManifest.xml" -Raw
+          if ($manifest.Package.Identity.Name -ne 'FilesDev' -or $manifest.Package.Identity.ProcessorArchitecture -ne 'x64') { throw 'Unexpected package identity' }
+          # Loose deployment uses the manifest and payload, not the package signature.
+          foreach ($name in @('AppxSignature.p7x','AppxBlockMap.xml','[Content_Types].xml')) {
+            $file = Join-Path "$root/app" $name
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+          }
+          Copy-Item $bundles[0].FullName "$root/FilesDev-x64.msixbundle"
+          $manifest.Package.Dependencies.PackageDependency | Format-Table Name,MinVersion,Publisher
+      - name: Stage portable Appium and driver
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'vm-release'
+          $tools = Join-Path $root 'tools'
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          Copy-Item (Get-Command node.exe).Source "$tools/node.exe"
+          Push-Location $tools
+          try {
+            '{"name":"files-vm-appium","private":true,"version":"1.0.0"}' | Set-Content package.json
+            npm install --save-exact --no-audit --no-fund appium@3 appium-windows-driver@6
+            if ($LASTEXITCODE) { throw 'Appium install failed' }
+            Remove-Item Env:APPIUM_HOME -ErrorAction SilentlyContinue
+            & "$tools/node.exe" "$tools/node_modules/appium/index.js" driver list --installed
+            if ($LASTEXITCODE) { throw 'Appium driver discovery failed' }
+          } finally { Pop-Location }
+      - name: Archive and hash exact build
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'vm-release'
+          $release = Join-Path $root 'release'
+          New-Item -ItemType Directory -Path $release | Out-Null
+          foreach ($name in @('app','tests','tools')) {
+            tar.exe -a -cf "$release/$name-x64.zip" -C "$root/$name" .
+            if ($LASTEXITCODE) { throw "Archive failed: $name" }
+          }
+          Copy-Item "$root/FilesDev-x64.msixbundle" $release
+          $assets = @{}
+          Get-ChildItem $release -File | ForEach-Object { $assets[$_.Name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          [ordered]@{repository=$env:GITHUB_REPOSITORY; branch='feature/right-button-drop-menu'; sourceSha=$env:GITHUB_SHA; assets=$assets} | ConvertTo-Json -Depth 4 | Set-Content "$release/build.json"
+          Get-Content "$release/build.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vm-release-${{ github.sha }}
+          path: ${{ runner.temp }}/vm-release/release
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: vm-release-${{ github.sha }}
+          path: release
+      - name: Publish immutable-by-convention SHA-addressed pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(jq -r '.sourceSha' release/build.json)" = "$GITHUB_SHA"
+          for asset in app-x64.zip tests-x64.zip tools-x64.zip FilesDev-x64.msixbundle; do
+            expected="$(jq -r --arg asset "$asset" '.assets[$asset]' release/build.json)"
+            printf '%s  %s\n' "$expected" "release/$asset" | sha256sum -c -
+          done
+          tag="right-drag-vm-$GITHUB_SHA"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Refusing to replace an existing release: $tag"; exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --silent
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false --title "Experimental Files VM test $GITHUB_SHA" --notes "Unverified development build for a controlled interactive test; not a production release. Source SHA: $GITHUB_SHA. No private signing key is included."
+          cat release/build.json >> "$GITHUB_STEP_SUMMARY"

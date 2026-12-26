@@ -94,6 +94,8 @@ namespace Files.InteractionTests
 				tryInitializeSession();
 				if (_session is null && !IsAppiumServerRunning())
 				{
+					if (Environment.GetEnvironmentVariable("FILES_TEST_REQUIRE_APPIUM") == "1")
+						throw new InvalidOperationException("The dedicated test Appium server is unavailable.");
 					// Appium is not running, so lets start it!
 					// Shell-executed + hidden so the server gets its own (hidden) console instead
 					// of spamming its per-request log into the test output

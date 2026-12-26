@@ -1,18 +1,6 @@
 name: Right-drag package and interaction tests
 
 on:
-  push:
-    branches: [feature/right-button-drop-menu]
-    paths:
-      - '.github/workflows/right-drag-interaction.yml'
-      - 'src/Files.App/Helpers/RightDrag*.cs'
-      - 'src/Files.App/Helpers/RightDropChoiceFlyout.cs'
-      - 'src/Files.App/Views/Layouts/BaseLayoutPage*.cs'
-      - 'tests/Files.InteractionTests/Tests/RightDragTests.cs'
-      - 'tests/Files.InteractionTests/NativeMethods.txt'
-      - 'tests/Files.InteractionTests/SessionManager.cs'
-      - '.github/scripts/Run-RightDragStandardUser.ps1'
-      - '.github/scripts/RightDragStandardUserTest.ps1'
   workflow_dispatch:
 
 permissions:
