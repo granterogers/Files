@@ -1,3 +1,4 @@
+# Hosted build only; live desktop test runs in the separate private VM repository.
 name: Build exact right-drag VM test release
 on:
   push:
