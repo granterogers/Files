@@ -73,6 +73,7 @@ namespace Files.InteractionTests.Tests
 				Drag("CopySource");
 				AssertUntouched(root, target, "CopySource");
 				TestHelper.InvokeButtonByName("Copy to Destination");
+				ConfirmFixtureOperation(root, target, "CopySource", "Copy");
 				WaitFor(() => File.Exists(Path.Combine(target, "CopySource", "contents.txt")), "copy destination");
 				Assert.AreEqual("CopySource", File.ReadAllText(Path.Combine(target, "CopySource", "contents.txt")));
 				Assert.IsTrue(File.Exists(Path.Combine(root, "CopySource", "contents.txt")));
@@ -80,6 +81,7 @@ namespace Files.InteractionTests.Tests
 				Drag("MoveSource");
 				AssertUntouched(root, target, "MoveSource");
 				TestHelper.InvokeButtonByName("Move to Destination");
+				ConfirmFixtureOperation(root, target, "MoveSource", "Move");
 				WaitFor(() => !Directory.Exists(Path.Combine(root, "MoveSource")) && File.Exists(Path.Combine(target, "MoveSource", "contents.txt")), "move destination");
 				Assert.AreEqual("MoveSource", File.ReadAllText(Path.Combine(target, "MoveSource", "contents.txt")));
 
@@ -257,6 +259,41 @@ namespace Files.InteractionTests.Tests
 			input.type = INPUT_TYPE.INPUT_MOUSE;
 			input.Anonymous.mi.dwFlags = flags;
 			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
+		}
+
+		// Files retains its normal confirmation dialog for Copy and Move.
+		// Confirm only the exact, visible, non-conflicting test fixture operation.
+		// Do not change any confirmation settings or accept arbitrary dialogs.
+		private static void ConfirmFixtureOperation(string root, string target, string sourceName, string operation)
+		{
+			var deadline = DateTime.UtcNow.AddSeconds(20);
+			while (DateTime.UtcNow < deadline)
+			{
+				var source = XDocument.Parse(SessionManager.Session.PageSource);
+				var dialogs = source.Descendants("Window")
+					.Where(e => (string)e.Attribute("Name") == operation + " item" &&
+						(string)e.Attribute("IsModal") == "True" &&
+						(string)e.Attribute("IsOffscreen") == "False").ToArray();
+				if (dialogs.Length == 1)
+				{
+					var dialog = dialogs[0];
+					var texts = dialog.Descendants("Text").Select(e => (string)e.Attribute("Name")).ToArray();
+					var buttons = source.Descendants("Button")
+						.Where(e => (string)e.Attribute("AutomationId") == "PrimaryButton" &&
+							(string)e.Attribute("IsEnabled") == "True" &&
+							(string)e.Attribute("IsOffscreen") == "False").ToArray();
+					Assert.IsTrue(texts.Contains(sourceName) && texts.Contains(Path.GetFileName(root)) &&
+						texts.Contains(Path.GetFileName(target)), "Confirmation does not identify the intended fixture paths.");
+					Assert.IsTrue(buttons.Length == 1 && buttons[0].Ancestors().Contains(dialog) &&
+						(string)buttons[0].Attribute("Name") == operation, "Unexpected file-operation confirmation button.");
+					AssertUntouched(root, target, sourceName);
+					Console.WriteLine($"Confirmed exact {operation} fixture dialog for {sourceName} -> Destination.");
+					TestHelper.InvokeButtonById("PrimaryButton");
+					return;
+				}
+				Thread.Sleep(200);
+			}
+			throw new TimeoutException($"No verified {operation} confirmation for {sourceName}; no confirmation sent.");
 		}
 
 		private static void AssertUntouched(string root, string target, string name)
