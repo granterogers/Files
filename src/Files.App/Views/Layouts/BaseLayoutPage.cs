@@ -79,6 +79,7 @@ namespace Files.App.Views.Layouts
 		private Point rightDragStart;
 		private RightDragSession? rightDragSession;
 		private UIElement? rightDragSource;
+		private int rightDragTraceCount;
 		private bool isDisposed;
 
 		protected bool isDraggingSelectionRectangle;
@@ -1173,11 +1174,11 @@ namespace Files.App.Views.Layouts
 			{
 				deferral = e.GetDeferral();
 
-				if (RightDragDropTarget.IsRightDrag(e.DataView))
+				if (GetRightDragDataWithTrace(e, out var rightDragData))
 				{
 					DragOverTimer.Stop();
 					dragOverItem = null;
-					await RightDragOverAsync(e, GetRightDragFolder(item));
+					await RightDragOverAsync(e, rightDragData!, GetRightDragFolder(item));
 					return;
 				}
 				if (FilesystemHelpers.HasDraggedStorageItems(e.DataView))
@@ -1275,11 +1276,11 @@ namespace Files.App.Views.Layouts
 		protected virtual async void Item_Drop(object sender, DragEventArgs e)
 		{
 			e.Handled = true;
-			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			if (GetRightDragDataWithTrace(e, out var rightDragData))
 			{
 				DragOverTimer.Stop();
 				dragOverItem = null;
-				await RightDragDropAsync(e, GetRightDragFolder(GetItemFromElement(sender)));
+				await RightDragDropAsync(e, rightDragData!, GetRightDragFolder(GetItemFromElement(sender)));
 				return;
 			}
 
@@ -1712,10 +1713,10 @@ namespace Files.App.Views.Layouts
 
 		protected async void ItemsLayout_DragOver(object sender, DragEventArgs e)
 		{
-			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			if (GetRightDragDataWithTrace(e, out var rightDragData))
 			{
 				var deferral = e.GetDeferral();
-				try { await RightDragOverAsync(e, GetRightDragBackground()); }
+				try { await RightDragOverAsync(e, rightDragData!, GetRightDragBackground()); }
 				finally { deferral.Complete(); }
 				return;
 			}
@@ -1724,9 +1725,9 @@ namespace Files.App.Views.Layouts
 
 		protected virtual async void ItemsLayout_Drop(object sender, DragEventArgs e)
 		{
-			if (RightDragDropTarget.IsRightDrag(e.DataView))
+			if (GetRightDragDataWithTrace(e, out var rightDragData))
 			{
-				await RightDragDropAsync(e, GetRightDragBackground());
+				await RightDragDropAsync(e, rightDragData!, GetRightDragBackground());
 				return;
 			}
 			CommandsViewModel?.DropCommand?.Execute(e);

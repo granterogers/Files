@@ -69,6 +69,7 @@ namespace Files.App.Views.Layouts
 				return;
 			}
 			rightDragSession = session;
+			rightDragTraceCount = 0;
 			rightDragSource = element;
 			e.Handled = true;
 			ClearRightDragCandidate();
@@ -147,19 +148,31 @@ namespace Files.App.Views.Layouts
 		private string? GetRightDragBackground()
 			=> InstanceViewModel?.IsPageTypeSearchResults == false ? ParentShellPageInstance?.ShellViewModel?.WorkingDirectory : null;
 
-		private static async Task RightDragOverAsync(DragEventArgs e, string? destination)
+		private bool GetRightDragDataWithTrace(DragEventArgs e, out DataPackageView? data)
+		{
+			data = RightDragDropTarget.GetRightDragData(e);
+			if (rightDragSession is not null && rightDragTraceCount++ < 16)
+				App.Logger.LogInformation("Right drag: routed target event; direct package: {Direct}; view formats: {Formats}; marker present: {Marker}.",
+					e.Data is not null, e.DataView?.AvailableFormats.Count ?? 0, data is not null);
+			return data is not null;
+		}
+
+		private async Task RightDragOverAsync(DragEventArgs e, DataPackageView data, string? destination)
 		{
 			e.Handled = true;
 			e.AcceptedOperation = DataPackageOperation.None;
-			var token = await RightDragDropTarget.ReadTokenAsync(e.DataView);
-			if (RightDragDropTarget.CanDrop(RightDragSession.Peek(token), destination))
+			var token = await RightDragDropTarget.ReadTokenAsync(data);
+			var valid = RightDragDropTarget.CanDrop(RightDragSession.Peek(token), destination);
+			if (rightDragSession is not null && rightDragTraceCount <= 16)
+				App.Logger.LogInformation("Right drag: target over; token read: {TokenRead}; valid destination: {Valid}.", token is not null, valid);
+			if (valid)
 			{
 				e.AcceptedOperation = DataPackageOperation.Copy; // Transport acknowledgement only.
 				e.DragUIOverride.IsCaptionVisible = false;
 			}
 		}
 
-		private async Task RightDragDropAsync(DragEventArgs e, string? destination)
+		private async Task RightDragDropAsync(DragEventArgs e, DataPackageView data, string? destination)
 		{
 			e.Handled = true;
 			e.AcceptedOperation = DataPackageOperation.None;
@@ -170,7 +183,7 @@ namespace Files.App.Views.Layouts
 			var position = e.GetPosition(this);
 			try
 			{
-				var token = await RightDragDropTarget.ReadTokenAsync(e.DataView);
+				var token = await RightDragDropTarget.ReadTokenAsync(data);
 				var valid = RightDragDropTarget.CanDrop(RightDragSession.Peek(token), destination);
 				App.Logger.LogInformation("Right drag: drop received; token read: {TokenRead}; valid destination: {Valid}.", token is not null, valid);
 				if (shell is not null && valid)

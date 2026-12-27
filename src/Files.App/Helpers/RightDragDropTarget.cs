@@ -15,12 +15,26 @@ namespace Files.App.Helpers
 	internal static class RightDragDropTarget
 	{
 		internal static bool IsRightDrag(DataPackageView? data)
-			=> data is not null && data.Contains(RightDragSession.DataFormat);
+			=> data is not null && (data.Contains(RightDragSession.DataFormat) ||
+				data.Properties.ContainsKey(RightDragSession.DataFormat));
+
+		// Within the same XAML island the source DataPackage is also available.
+		// Native DataView can omit an app-specific property or custom format.
+		internal static DataPackageView? GetRightDragData(DragEventArgs e)
+		{
+			if (IsRightDrag(e.DataView))
+				return e.DataView;
+			var localView = e.Data?.GetView();
+			return IsRightDrag(localView) ? localView : null;
+		}
 
 		internal static async Task<string?> ReadTokenAsync(DataPackageView data)
 		{
 			try
 			{
+				if (data.Properties.TryGetValue(RightDragSession.DataFormat, out var marker) &&
+					marker is string localToken && localToken.Length == 32)
+					return localToken;
 				var value = await data.GetDataAsync(RightDragSession.DataFormat);
 				if (value is string token && token.Length == 32)
 					return token;
@@ -37,7 +51,12 @@ namespace Files.App.Helpers
 		}
 
 		internal static void SetToken(DataPackage data, string token)
-			=> data.SetData(RightDragSession.DataFormat, new MemoryStream(Encoding.UTF8.GetBytes(token)).AsRandomAccessStream());
+		{
+			// Both forms contain only an opaque, one-time in-process token, never paths.
+			data.Properties[RightDragSession.DataFormat] = token;
+			data.SetData(RightDragSession.DataFormat, new MemoryStream(Encoding.UTF8.GetBytes(token)).AsRandomAccessStream());
+			data.RequestedOperation = DataPackageOperation.Copy; // Transport only.
+		}
 
 		internal static bool IsOrdinaryPath(string? path) => RightDragPathPolicy.IsOrdinaryPath(path);
 
