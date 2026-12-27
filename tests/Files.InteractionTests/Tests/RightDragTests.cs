@@ -74,16 +74,15 @@ namespace Files.InteractionTests.Tests
 				AssertUntouched(root, target, "CopySource");
 				TestHelper.InvokeButtonByName("Copy to Destination");
 				ConfirmFixtureOperation(root, target, "CopySource", "Copy");
-				WaitFor(() => File.Exists(Path.Combine(target, "CopySource", "contents.txt")), "copy destination");
-				Assert.AreEqual("CopySource", File.ReadAllText(Path.Combine(target, "CopySource", "contents.txt")));
+				WaitFor(() => HasExactContents(Path.Combine(target, "CopySource", "contents.txt"), "CopySource"), "complete copy destination contents");
 				Assert.IsTrue(File.Exists(Path.Combine(root, "CopySource", "contents.txt")));
 
 				Drag("MoveSource");
 				AssertUntouched(root, target, "MoveSource");
 				TestHelper.InvokeButtonByName("Move to Destination");
 				ConfirmFixtureOperation(root, target, "MoveSource", "Move");
-				WaitFor(() => !Directory.Exists(Path.Combine(root, "MoveSource")) && File.Exists(Path.Combine(target, "MoveSource", "contents.txt")), "move destination");
-				Assert.AreEqual("MoveSource", File.ReadAllText(Path.Combine(target, "MoveSource", "contents.txt")));
+				WaitFor(() => !Directory.Exists(Path.Combine(root, "MoveSource")) &&
+					HasExactContents(Path.Combine(target, "MoveSource", "contents.txt"), "MoveSource"), "complete move destination contents");
 
 				Drag("LinkSource");
 				AssertUntouched(root, target, "LinkSource");
@@ -168,10 +167,9 @@ namespace Files.InteractionTests.Tests
 			{
 				TestHelper.InvokeButtonByName(operation + " to Destination");
 				ConfirmFixtureOperation(root, target, new[] { folder, file }, operation, AssertOriginals);
-				WaitFor(() => File.Exists(Path.Combine(target, folder, "contents.txt")) && File.Exists(Path.Combine(target, file)) &&
-					(operation != "Move" || (!Directory.Exists(Path.Combine(root, folder)) && !File.Exists(Path.Combine(root, file)))), "complete batch " + operation);
-				Assert.AreEqual(folder, File.ReadAllText(Path.Combine(target, folder, "contents.txt")));
-				Assert.AreEqual(file, File.ReadAllText(Path.Combine(target, file)));
+				WaitFor(() => HasExactContents(Path.Combine(target, folder, "contents.txt"), folder) &&
+					HasExactContents(Path.Combine(target, file), file) &&
+					(operation != "Move" || (!Directory.Exists(Path.Combine(root, folder)) && !File.Exists(Path.Combine(root, file)))), "complete batch contents " + operation);
 				if (operation == "Copy")
 				{
 					Assert.AreEqual(folder, File.ReadAllText(Path.Combine(root, folder, "contents.txt")));
@@ -274,8 +272,7 @@ namespace Files.InteractionTests.Tests
 			AssertUntouched(root, target, "PaneCopy");
 			TestHelper.InvokeButtonByName("Copy to Destination");
 			ConfirmFixtureOperation(root, target, "PaneCopy", "Copy");
-			WaitFor(() => File.Exists(Path.Combine(target, "PaneCopy", "contents.txt")), "split-pane copy");
-			Assert.AreEqual("PaneCopy", File.ReadAllText(Path.Combine(target, "PaneCopy", "contents.txt")));
+			WaitFor(() => HasExactContents(Path.Combine(target, "PaneCopy", "contents.txt"), "PaneCopy"), "complete split-pane copy contents");
 			Assert.AreEqual("PaneCopy", File.ReadAllText(Path.Combine(root, "PaneCopy", "contents.txt")));
 
 			Drag("PaneMove");
@@ -283,8 +280,7 @@ namespace Files.InteractionTests.Tests
 			TestHelper.InvokeButtonByName("Move to Destination");
 			ConfirmFixtureOperation(root, target, "PaneMove", "Move");
 			WaitFor(() => !Directory.Exists(Path.Combine(root, "PaneMove")) &&
-				File.Exists(Path.Combine(target, "PaneMove", "contents.txt")), "split-pane move");
-			Assert.AreEqual("PaneMove", File.ReadAllText(Path.Combine(target, "PaneMove", "contents.txt")));
+				HasExactContents(Path.Combine(target, "PaneMove", "contents.txt"), "PaneMove"), "complete split-pane move contents");
 
 			Drag("PaneLink");
 			AssertUntouched(root, target, "PaneLink");
@@ -546,6 +542,17 @@ namespace Files.InteractionTests.Tests
 		{
 			Assert.AreEqual(name, File.ReadAllText(Path.Combine(root, name, "contents.txt")));
 			Assert.IsFalse(Directory.Exists(Path.Combine(target, name)));
+		}
+
+		// A destination entry can exist while the shell still holds it open.
+		// Poll read-only exact contents under the existing deadline, without
+		// retrying the operation or accepting missing/partial data.
+		private static bool HasExactContents(string path, string expected)
+		{
+			try { return File.ReadAllText(path) == expected; }
+			catch (FileNotFoundException) { return false; }
+			catch (DirectoryNotFoundException) { return false; }
+			catch (IOException ex) when ((ex.HResult & 0xFFFF) is 32 or 33) { return false; }
 		}
 
 		private static void WaitFor(Func<bool> condition, string description)
