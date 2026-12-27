@@ -440,7 +440,17 @@ namespace Files.InteractionTests.Tests
 			var deadline = DateTime.UtcNow.AddSeconds(20);
 			while (DateTime.UtcNow < deadline)
 			{
-				var source = XDocument.Parse(SessionManager.Session.PageSource);
+				XDocument source;
+				try { source = XDocument.Parse(SessionManager.Session.PageSource); }
+				catch (OpenQA.Selenium.UnknownErrorException ex) when (
+					ex.Message.Contains("status code 500", StringComparison.OrdinalIgnoreCase) && DateTime.UtcNow < deadline)
+				{
+					// WinAppDriver can transiently fail /source while a WinUI
+					// confirmation opens. Retry only this read, never a click.
+					Console.WriteLine("Transient HTTP 500 reading confirmation UI; retrying read only.");
+					Thread.Sleep(300);
+					continue;
+				}
 				var dialogs = source.Descendants("Window")
 					.Where(e => (string)e.Attribute("Name") == operation + (sourceNames.Length == 1 ? " item" : " items") &&
 						(string)e.Attribute("IsModal") == "True" &&
