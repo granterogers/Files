@@ -9,6 +9,7 @@ using System.Threading;
 using System.Xml.Linq;
 using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Files.InteractionTests.Tests
 {
@@ -17,6 +18,26 @@ namespace Files.InteractionTests.Tests
 	{
 		[TestMethod]
 		public void ExplicitRightDragChoices()
+		{
+			// UIA reports physical coordinates. Scope PMv2 awareness to this
+			// synchronous test thread; never change the VM's display settings.
+			var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+			Assert.AreNotEqual(IntPtr.Zero, previous, "Cannot enter per-monitor-v2 DPI context; no test input sent.");
+			try
+			{
+				Console.WriteLine($"DPI-aware primary screen: {PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN)}x{PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN)}.");
+				RunChoices();
+			}
+			finally
+			{
+				SetThreadDpiAwarenessContext(previous);
+			}
+		}
+
+		[DllImport("user32.dll", SetLastError = true)]
+		private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+		private static void RunChoices()
 		{
 			var root = Path.Combine(TestHelper.TestDataRootPath, $"RightDrag-{Guid.NewGuid():N}");
 			var target = Path.Combine(root, "Destination");
@@ -35,6 +56,7 @@ namespace Files.InteractionTests.Tests
 				TestHelper.WaitForElementByName("Open in new tab");
 				TestHelper.SendEscKey();
 				TestHelper.WaitUntilElementGoneByName("Open in new tab");
+				AssertSelectedFolder("CancelSource");
 
 				Drag("CancelSource");
 				AssertUntouched(root, target, "CancelSource");
@@ -145,6 +167,19 @@ namespace Files.InteractionTests.Tests
 			finally { SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP); }
 		}
 
+		private static void AssertSelectedFolder(string name)
+		{
+			var source = XDocument.Parse(SessionManager.Session.PageSource);
+			var selected = source.Descendants("ListItem")
+				.Where(item => (string)item.Attribute("IsSelected") == "True")
+				.SelectMany(item => item.Descendants("Text")
+					.Where(text => (string)text.Attribute("AutomationId") == "ItemName"))
+				.Select(text => (string)text.Attribute("Name")).ToArray();
+			Console.WriteLine($"UIA selected folders: {string.Join(", ", selected)}.");
+			Assert.IsTrue(selected.Length == 1 && selected[0] == name,
+				$"Expected only '{name}' selected after right click; actual: {string.Join(", ", selected)}.");
+		}
+
 		private static void Drag(string name)
 		{
 			var (x, y) = GetFolderPoint(name);
@@ -159,11 +194,11 @@ namespace Files.InteractionTests.Tests
 			try
 			{
 				Thread.Sleep(150);
-				MoveMouse(x + 12, y);
+				MoveMouse(x + 20, y);
 				Thread.Sleep(350);
 				for (var i = 1; i <= 6; i++)
 				{
-					MoveMouse(x + 12 + (targetX - x - 12) * i / 6, y + (targetY - y) * i / 6);
+					MoveMouse(x + 20 + (targetX - x - 20) * i / 6, y + (targetY - y) * i / 6);
 					Thread.Sleep(80);
 				}
 				Thread.Sleep(450);
@@ -179,10 +214,6 @@ namespace Files.InteractionTests.Tests
 			if (name == "CopySource") CaptureDiagnostics("right-drag-menu");
 		}
 
-		// UI Automation rectangles are physical pixels. Normalizing them against
-		// DPI-virtualized GetSystemMetrics can send input to a different row.
-		// Move in physical coordinates, then independently verify the location
-		// before sending button input. No display or process-wide settings change.
 		[StructLayout(LayoutKind.Sequential)]
 		private struct PhysicalPoint
 		{
@@ -192,15 +223,23 @@ namespace Files.InteractionTests.Tests
 
 		[DllImport("user32.dll", SetLastError = true)]
 		[return: MarshalAs(UnmanagedType.Bool)]
-		private static extern bool SetPhysicalCursorPos(int x, int y);
-
-		[DllImport("user32.dll", SetLastError = true)]
-		[return: MarshalAs(UnmanagedType.Bool)]
 		private static extern bool GetPhysicalCursorPos(out PhysicalPoint point);
 
-		private static void MoveMouse(int x, int y)
+		private static unsafe void MoveMouse(int x, int y)
 		{
-			Assert.IsTrue(SetPhysicalCursorPos(x, y), $"Could not move cursor to physical point ({x}, {y}); Win32 error {Marshal.GetLastWin32Error()}.");
+			// The calling test thread is PMv2-aware, so screen dimensions are
+			// physical pixels. Send actual mouse-movement packets during the drag.
+			int width = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN);
+			int height = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN);
+			Assert.IsTrue(width > 1 && height > 1 && x >= 0 && x < width && y >= 0 && y < height,
+				$"UIA point ({x}, {y}) outside DPI-aware primary screen {width}x{height}.");
+			INPUT input = default;
+			input.type = INPUT_TYPE.INPUT_MOUSE;
+			input.Anonymous.mi.dx = (int)((x + 0.5) * 65536.0 / width);
+			input.Anonymous.mi.dy = (int)((y + 0.5) * 65536.0 / height);
+			input.Anonymous.mi.dwFlags = MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE;
+			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
+			Thread.Sleep(30);
 			AssertCursorAt(x, y);
 		}
 
@@ -208,7 +247,8 @@ namespace Files.InteractionTests.Tests
 		{
 			Assert.IsTrue(GetPhysicalCursorPos(out var actual), $"Could not read physical cursor position; Win32 error {Marshal.GetLastWin32Error()}.");
 			Console.WriteLine($"Physical cursor: expected ({x}, {y}); actual ({actual.X}, {actual.Y}).");
-			Assert.IsTrue(actual.X == x && actual.Y == y, "Cursor is not over the verified UI Automation point; no further drag input.");
+			Assert.IsTrue(Math.Abs(actual.X - x) <= 1 && Math.Abs(actual.Y - y) <= 1,
+				"Cursor is not over the verified UI Automation point; no further drag input.");
 		}
 
 		private static unsafe void SendMouse(MOUSE_EVENT_FLAGS flags)
