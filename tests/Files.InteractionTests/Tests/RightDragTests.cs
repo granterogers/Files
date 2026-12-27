@@ -98,6 +98,7 @@ namespace Files.InteractionTests.Tests
 				RunBatchChoice("Move");
 				RunBatchChoice("Link");
 				RunInvalidDrops();
+				RunSplitPaneChoices();
 				completed = true;
 			}
 			catch
@@ -235,6 +236,70 @@ namespace Files.InteractionTests.Tests
 				TestHelper.SendEscKey();
 				Console.WriteLine($"VERIFIED: invalid right drop onto '{invalidTarget}' left all fixtures unchanged.");
 			}
+		}
+
+		// Open a fixture folder in the same window's secondary pane. The true
+		// destination is a child that cannot appear in the primary directory,
+		// so simultaneously visible source/destination rectangles prove a split.
+		private static void RunSplitPaneChoices()
+		{
+			var root = Path.Combine(TestHelper.TestDataRootPath, $"RightDrag-Panes-{Guid.NewGuid():N}");
+			var otherPane = Path.Combine(root, "OpenSecondPane");
+			var target = Path.Combine(otherPane, "Destination");
+			Directory.CreateDirectory(target);
+			foreach (var source in new[] { "PaneCancel", "PaneCopy", "PaneMove", "PaneLink" })
+			{
+				Directory.CreateDirectory(Path.Combine(root, source));
+				File.WriteAllText(Path.Combine(root, source, "contents.txt"), source);
+			}
+			TestHelper.NavigateToPath(root);
+			RightClickFolder("OpenSecondPane");
+			TestHelper.WaitForElementByName("Open in new pane");
+			TestHelper.InvokeButtonByName("Open in new pane");
+			var sourcePoint = GetFolderPoint("PaneCancel");
+			var destinationPoint = GetFolderPoint("Destination");
+			Assert.AreNotEqual(sourcePoint, destinationPoint, "Both pane coordinates must be distinct.");
+			EnsureFilesForeground();
+			CaptureDiagnostics("right-drag-split-panes");
+
+			Drag("PaneCancel");
+			AssertUntouched(root, target, "PaneCancel");
+			CaptureDiagnostics("right-drag-split-menu");
+			TestHelper.InvokeButtonByName("Cancel");
+			Thread.Sleep(400);
+			AssertUntouched(root, target, "PaneCancel");
+			Assert.AreEqual(0, Directory.GetFileSystemEntries(target).Length);
+
+			Drag("PaneCopy");
+			AssertUntouched(root, target, "PaneCopy");
+			TestHelper.InvokeButtonByName("Copy to Destination");
+			ConfirmFixtureOperation(root, target, "PaneCopy", "Copy");
+			WaitFor(() => File.Exists(Path.Combine(target, "PaneCopy", "contents.txt")), "split-pane copy");
+			Assert.AreEqual("PaneCopy", File.ReadAllText(Path.Combine(target, "PaneCopy", "contents.txt")));
+			Assert.AreEqual("PaneCopy", File.ReadAllText(Path.Combine(root, "PaneCopy", "contents.txt")));
+
+			Drag("PaneMove");
+			AssertUntouched(root, target, "PaneMove");
+			TestHelper.InvokeButtonByName("Move to Destination");
+			ConfirmFixtureOperation(root, target, "PaneMove", "Move");
+			WaitFor(() => !Directory.Exists(Path.Combine(root, "PaneMove")) &&
+				File.Exists(Path.Combine(target, "PaneMove", "contents.txt")), "split-pane move");
+			Assert.AreEqual("PaneMove", File.ReadAllText(Path.Combine(target, "PaneMove", "contents.txt")));
+
+			Drag("PaneLink");
+			AssertUntouched(root, target, "PaneLink");
+			TestHelper.InvokeButtonByName("Create link in Destination");
+			WaitFor(() => Directory.GetFiles(target, "*.lnk").Length == 1, "split-pane shortcut");
+			AssertShortcutTargets(target, Path.Combine(root, "PaneLink"));
+			Assert.AreEqual("PaneLink", File.ReadAllText(Path.Combine(root, "PaneLink", "contents.txt")));
+			Assert.AreEqual("PaneCancel", File.ReadAllText(Path.Combine(root, "PaneCancel", "contents.txt")));
+			Assert.AreEqual(3, Directory.GetFileSystemEntries(target).Length);
+			Console.WriteLine("VERIFIED: same-window split-pane Cancel, Copy, Move and exact shortcut target.");
+
+			// Close only the active pane using Files' own default command.
+			EnsureFilesForeground();
+			TestHelper.SendKeyCombination(VIRTUAL_KEY.VK_CONTROL, VIRTUAL_KEY.VK_MENU, VIRTUAL_KEY.VK_W);
+			TestHelper.NavigateToPath(root);
 		}
 
 		private static void CaptureDiagnostics(string name)
