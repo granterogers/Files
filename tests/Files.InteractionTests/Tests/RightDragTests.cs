@@ -91,6 +91,13 @@ namespace Files.InteractionTests.Tests
 				WaitFor(() => Directory.GetFiles(target, "*.lnk").Length == 1, "shortcut creation");
 				Assert.IsTrue(File.Exists(Path.Combine(root, "LinkSource", "contents.txt")));
 				Assert.IsFalse(Directory.Exists(Path.Combine(target, "LinkSource")));
+				AssertShortcutTargets(target, Path.Combine(root, "LinkSource"));
+				Console.WriteLine("VERIFIED: single folder copy, move, shortcut target, Cancel and Escape.");
+
+				RunBatchChoice("Copy");
+				RunBatchChoice("Move");
+				RunBatchChoice("Link");
+				RunInvalidDrops();
 				completed = true;
 			}
 			catch
@@ -106,6 +113,127 @@ namespace Files.InteractionTests.Tests
 					TestHelper.SendEscKey();
 					TestHelper.InvokeButtonById("Home");
 				}
+			}
+		}
+
+		// Use separate roots per operation: a conflict cannot silently turn a copy
+		// or move into a rename/overwrite. Never touch a path outside the job fixtures.
+		private static void RunBatchChoice(string operation)
+		{
+			var root = Path.Combine(TestHelper.TestDataRootPath, $"RightDrag-Batch-{operation}-{Guid.NewGuid():N}");
+			var target = Path.Combine(root, "Destination");
+			const string folder = "Batch folder";
+			const string file = "Batch file";
+			const string sentinel = "Unselected";
+			Directory.CreateDirectory(target);
+			Directory.CreateDirectory(Path.Combine(root, folder));
+			File.WriteAllText(Path.Combine(root, folder, "contents.txt"), folder);
+			File.WriteAllText(Path.Combine(root, file), file);
+			File.WriteAllText(Path.Combine(root, sentinel), sentinel);
+			TestHelper.NavigateToPath(root);
+
+			void AssertOriginals()
+			{
+				Assert.AreEqual(folder, File.ReadAllText(Path.Combine(root, folder, "contents.txt")));
+				Assert.AreEqual(file, File.ReadAllText(Path.Combine(root, file)));
+				Assert.AreEqual(sentinel, File.ReadAllText(Path.Combine(root, sentinel)));
+				Assert.AreEqual(0, Directory.GetFileSystemEntries(target).Length, "No transfer is permitted before an explicit choice.");
+			}
+
+			SelectPair(folder, file);
+			Drag(folder);
+			AssertOriginals();
+			if (operation == "Copy")
+			{
+				CaptureDiagnostics("right-drag-multiple");
+				TestHelper.InvokeButtonByName("Cancel");
+				Thread.Sleep(400);
+				AssertOriginals();
+				Console.WriteLine("VERIFIED: mixed file/folder selection cancelled without changes.");
+				SelectPair(folder, file);
+				Drag(folder);
+				AssertOriginals();
+			}
+
+			if (operation == "Link")
+			{
+				TestHelper.InvokeButtonByName("Create link in Destination");
+				WaitFor(() => Directory.GetFiles(target, "*.lnk").Length == 2, "two shortcuts");
+				AssertShortcutTargets(target, Path.Combine(root, folder), Path.Combine(root, file));
+				Assert.AreEqual(folder, File.ReadAllText(Path.Combine(root, folder, "contents.txt")));
+				Assert.AreEqual(file, File.ReadAllText(Path.Combine(root, file)));
+			}
+			else
+			{
+				TestHelper.InvokeButtonByName(operation + " to Destination");
+				ConfirmFixtureOperation(root, target, new[] { folder, file }, operation, AssertOriginals);
+				WaitFor(() => File.Exists(Path.Combine(target, folder, "contents.txt")) && File.Exists(Path.Combine(target, file)) &&
+					(operation != "Move" || (!Directory.Exists(Path.Combine(root, folder)) && !File.Exists(Path.Combine(root, file)))), "complete batch " + operation);
+				Assert.AreEqual(folder, File.ReadAllText(Path.Combine(target, folder, "contents.txt")));
+				Assert.AreEqual(file, File.ReadAllText(Path.Combine(target, file)));
+				if (operation == "Copy")
+				{
+					Assert.AreEqual(folder, File.ReadAllText(Path.Combine(root, folder, "contents.txt")));
+					Assert.AreEqual(file, File.ReadAllText(Path.Combine(root, file)));
+				}
+			}
+			Assert.AreEqual(2, Directory.GetFileSystemEntries(target).Length, "Only the selected pair may be transferred.");
+			Assert.AreEqual(sentinel, File.ReadAllText(Path.Combine(root, sentinel)));
+			Console.WriteLine($"VERIFIED: mixed file/folder {operation}; unselected item unchanged.");
+		}
+
+		private static void AssertShortcutTargets(string target, params string[] expected)
+		{
+			var links = Directory.GetFiles(target, "*.lnk");
+			Assert.AreEqual(expected.Length, links.Length);
+			object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true));
+			try
+			{
+				var actual = links.Select(path =>
+				{
+					// Read the existing .lnk through the Windows Shell; never save or launch it.
+					object shortcut = ((dynamic)shell).CreateShortcut(path);
+					try { return (string)((dynamic)shortcut).TargetPath; }
+					finally { Marshal.FinalReleaseComObject(shortcut); }
+				}).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+				Assert.IsTrue(expected.OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+					.SequenceEqual(actual, StringComparer.OrdinalIgnoreCase), "Shortcut targets do not exactly match the fixture sources.");
+			}
+			finally { Marshal.FinalReleaseComObject(shell); }
+		}
+
+		private static void RunInvalidDrops()
+		{
+			var root = Path.Combine(TestHelper.TestDataRootPath, $"RightDrag-Invalid-{Guid.NewGuid():N}");
+			var target = Path.Combine(root, "Destination");
+			Directory.CreateDirectory(target);
+			Directory.CreateDirectory(Path.Combine(root, "Source"));
+			File.WriteAllText(Path.Combine(root, "Source", "contents.txt"), "Source");
+			File.WriteAllText(Path.Combine(root, "Not a folder"), "Not a folder");
+			TestHelper.NavigateToPath(root);
+			foreach (var invalidTarget in new[] { "Not a folder", "Source" })
+			{
+				PerformDrag("Source", invalidTarget);
+				// Allow the asynchronous native drop and deferred chooser to settle.
+				var until = DateTime.UtcNow.AddSeconds(2);
+				do
+				{
+					var xml = XDocument.Parse(SessionManager.Session.PageSource);
+					Assert.IsFalse(xml.Descendants().Any(e =>
+					{
+						var name = (string)e.Attribute("Name") ?? string.Empty;
+						return (string)e.Attribute("IsOffscreen") == "False" &&
+							(name.StartsWith("Copy to ", StringComparison.Ordinal) || name.StartsWith("Move to ", StringComparison.Ordinal) ||
+							 name.StartsWith("Create link in ", StringComparison.Ordinal));
+					}), "An invalid destination must not display the right-drag chooser.");
+					Thread.Sleep(200);
+				} while (DateTime.UtcNow < until);
+				AssertUntouched(root, target, "Source");
+				Assert.AreEqual("Not a folder", File.ReadAllText(Path.Combine(root, "Not a folder")));
+				Assert.AreEqual(0, Directory.GetFileSystemEntries(target).Length);
+				Assert.AreEqual(3, Directory.GetFileSystemEntries(root).Length);
+				TestHelper.SendEscKey();
+				Console.WriteLine($"VERIFIED: invalid right drop onto '{invalidTarget}' left all fixtures unchanged.");
 			}
 		}
 
@@ -169,7 +297,9 @@ namespace Files.InteractionTests.Tests
 			finally { SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP); }
 		}
 
-		private static void AssertSelectedFolder(string name)
+		private static void AssertSelectedFolder(string name) => AssertSelectedItems(name);
+
+		private static void AssertSelectedItems(params string[] names)
 		{
 			var source = XDocument.Parse(SessionManager.Session.PageSource);
 			var selected = source.Descendants("ListItem")
@@ -177,15 +307,48 @@ namespace Files.InteractionTests.Tests
 				.SelectMany(item => item.Descendants("Text")
 					.Where(text => (string)text.Attribute("AutomationId") == "ItemName"))
 				.Select(text => (string)text.Attribute("Name")).ToArray();
-			Console.WriteLine($"UIA selected folders: {string.Join(", ", selected)}.");
-			Assert.IsTrue(selected.Length == 1 && selected[0] == name,
-				$"Expected only '{name}' selected after right click; actual: {string.Join(", ", selected)}.");
+			Console.WriteLine($"UIA selected items: {string.Join(", ", selected)}.");
+			Assert.IsTrue(names.OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(selected.OrderBy(x => x, StringComparer.Ordinal)),
+				$"Expected only '{string.Join(", ", names)}' selected; actual: {string.Join(", ", selected)}.");
 		}
 
-		private static void Drag(string name)
+		private static void SelectPair(string first, string second)
+		{
+			LeftClickItem(first);
+			AssertSelectedItems(first);
+			SendControlKey(false);
+			try { LeftClickItem(second); }
+			finally { SendControlKey(true); }
+			AssertSelectedItems(first, second);
+		}
+
+		private static void LeftClickItem(string name)
 		{
 			var (x, y) = GetFolderPoint(name);
-			var (targetX, targetY) = GetFolderPoint("Destination");
+			EnsureFilesForeground();
+			MoveMouse(x, y);
+			EnsureFilesForeground();
+			AssertCursorAt(x, y);
+			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_LEFTDOWN);
+			try { Thread.Sleep(100); }
+			finally { SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_LEFTUP); }
+			Thread.Sleep(300);
+		}
+
+		private static unsafe void SendControlKey(bool release)
+		{
+			if (!release) EnsureFilesForeground();
+			INPUT input = default;
+			input.type = INPUT_TYPE.INPUT_KEYBOARD;
+			input.Anonymous.ki.wVk = VIRTUAL_KEY.VK_CONTROL;
+			if (release) input.Anonymous.ki.dwFlags = KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP;
+			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
+		}
+
+		private static void PerformDrag(string name, string destination)
+		{
+			var (x, y) = GetFolderPoint(name);
+			var (targetX, targetY) = GetFolderPoint(destination);
 			EnsureFilesForeground();
 			Console.WriteLine($"Right drag from ({x}, {y}) to ({targetX}, {targetY}).");
 			MoveMouse(x, y);
@@ -210,6 +373,11 @@ namespace Files.InteractionTests.Tests
 			{
 				SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP);
 			}
+		}
+
+		private static void Drag(string name)
+		{
+			PerformDrag(name, "Destination");
 			TestHelper.WaitForElementByName("Copy to Destination");
 			TestHelper.WaitForElementByName("Move to Destination");
 			TestHelper.WaitForElementByName("Create link in Destination");
@@ -265,13 +433,16 @@ namespace Files.InteractionTests.Tests
 		// Confirm only the exact, visible, non-conflicting test fixture operation.
 		// Do not change any confirmation settings or accept arbitrary dialogs.
 		private static void ConfirmFixtureOperation(string root, string target, string sourceName, string operation)
+			=> ConfirmFixtureOperation(root, target, new[] { sourceName }, operation, () => AssertUntouched(root, target, sourceName));
+
+		private static void ConfirmFixtureOperation(string root, string target, string[] sourceNames, string operation, Action assertUntouched)
 		{
 			var deadline = DateTime.UtcNow.AddSeconds(20);
 			while (DateTime.UtcNow < deadline)
 			{
 				var source = XDocument.Parse(SessionManager.Session.PageSource);
 				var dialogs = source.Descendants("Window")
-					.Where(e => (string)e.Attribute("Name") == operation + " item" &&
+					.Where(e => (string)e.Attribute("Name") == operation + (sourceNames.Length == 1 ? " item" : " items") &&
 						(string)e.Attribute("IsModal") == "True" &&
 						(string)e.Attribute("IsOffscreen") == "False").ToArray();
 				if (dialogs.Length == 1)
@@ -282,18 +453,18 @@ namespace Files.InteractionTests.Tests
 						.Where(e => (string)e.Attribute("AutomationId") == "PrimaryButton" &&
 							(string)e.Attribute("IsEnabled") == "True" &&
 							(string)e.Attribute("IsOffscreen") == "False").ToArray();
-					Assert.IsTrue(texts.Contains(sourceName) && texts.Contains(Path.GetFileName(root)) &&
+					Assert.IsTrue(sourceNames.All(texts.Contains) && texts.Contains(Path.GetFileName(root)) &&
 						texts.Contains(Path.GetFileName(target)), "Confirmation does not identify the intended fixture paths.");
 					Assert.IsTrue(buttons.Length == 1 && buttons[0].Ancestors().Contains(dialog) &&
 						(string)buttons[0].Attribute("Name") == operation, "Unexpected file-operation confirmation button.");
-					AssertUntouched(root, target, sourceName);
-					Console.WriteLine($"Confirmed exact {operation} fixture dialog for {sourceName} -> Destination.");
+					assertUntouched();
+					Console.WriteLine($"Confirmed exact {operation} fixture dialog for {string.Join(", ", sourceNames)} -> Destination.");
 					TestHelper.InvokeButtonById("PrimaryButton");
 					return;
 				}
 				Thread.Sleep(200);
 			}
-			throw new TimeoutException($"No verified {operation} confirmation for {sourceName}; no confirmation sent.");
+			throw new TimeoutException($"No verified {operation} confirmation for {string.Join(", ", sourceNames)}; no confirmation sent.");
 		}
 
 		private static void AssertUntouched(string root, string target, string name)
