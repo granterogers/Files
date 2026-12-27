@@ -27,9 +27,10 @@ namespace Files.InteractionTests.Tests
 				File.WriteAllText(Path.Combine(root, name, "contents.txt"), name);
 			}
 
-			TestHelper.NavigateToPath(root);
+			bool completed = false;
 			try
 			{
+				TestHelper.NavigateToPath(root);
 				RightClickFolder("CancelSource");
 				TestHelper.WaitForElementByName("Open in new tab");
 				TestHelper.SendEscKey();
@@ -66,6 +67,7 @@ namespace Files.InteractionTests.Tests
 				WaitFor(() => Directory.GetFiles(target, "*.lnk").Length == 1, "shortcut creation");
 				Assert.IsTrue(File.Exists(Path.Combine(root, "LinkSource", "contents.txt")));
 				Assert.IsFalse(Directory.Exists(Path.Combine(target, "LinkSource")));
+				completed = true;
 			}
 			catch
 			{
@@ -74,8 +76,12 @@ namespace Files.InteractionTests.Tests
 			}
 			finally
 			{
-				TestHelper.SendEscKey();
-				TestHelper.InvokeButtonById("Home");
+				// On failure leave the UI intact for diagnostics; session/job cleanup closes Files.
+				if (completed)
+				{
+					TestHelper.SendEscKey();
+					TestHelper.InvokeButtonById("Home");
+				}
 			}
 		}
 

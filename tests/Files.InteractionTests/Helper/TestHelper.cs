@@ -5,6 +5,7 @@ using OpenQA.Selenium.Appium;
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
 
 namespace Files.InteractionTests.Helper
@@ -185,7 +186,9 @@ namespace Files.InteractionTests.Helper
 				}
 			}
 
-			var pathBox = SetTextById("PART_TextBox", path);
+			var pathBox = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE") is { } handle
+				? SetFixturePathByUnicode(path, handle)
+				: SetTextById("PART_TextBox", path);
 			pathBox.SendKeys(OpenQA.Selenium.Keys.Enter);
 
 			while (DateTime.UtcNow < deadline)
@@ -197,6 +200,48 @@ namespace Files.InteractionTests.Helper
 			}
 
 			throw new TimeoutException($"Timed out waiting for the app to navigate to '{path}'.");
+		}
+
+		// WinAppDriver's element/value command maps characters through the host keyboard
+		// layout (e.g. backslash becomes #). For the verified, attached VM app only,
+		// send Unicode text input while the exact Files window and path box have focus.
+		// No clipboard or keyboard layout changes; still verify the literal path before Enter.
+		private static unsafe AppiumElement SetFixturePathByUnicode(string path, string handle)
+		{
+			var expected = new IntPtr(Convert.ToInt64(handle, 16));
+			var element = FindElementByIdWithRetry("PART_TextBox");
+			element.Click();
+			element.Clear();
+			element.Click();
+			if (new IntPtr(PInvoke.GetForegroundWindow().Value) != expected ||
+				!string.Equals(element.GetAttribute("HasKeyboardFocus"), "True", StringComparison.OrdinalIgnoreCase))
+				throw new InvalidOperationException("Refusing Unicode input without verified Files path-box focus.");
+
+			var input = new INPUT[path.Length * 2];
+			for (int i = 0; i < path.Length; i++)
+			{
+				input[2 * i].type = INPUT_TYPE.INPUT_KEYBOARD;
+				input[2 * i].Anonymous.ki.wScan = (ushort)path[i];
+				input[2 * i].Anonymous.ki.dwFlags = KEYBD_EVENT_FLAGS.KEYEVENTF_UNICODE;
+				input[2 * i + 1] = input[2 * i];
+				input[2 * i + 1].Anonymous.ki.dwFlags |= KEYBD_EVENT_FLAGS.KEYEVENTF_KEYUP;
+			}
+			fixed (INPUT* p = input)
+			{
+				if (PInvoke.SendInput((uint)input.Length, p, sizeof(INPUT)) != (uint)input.Length)
+					throw new InvalidOperationException("Unicode fixture path input was not fully accepted.");
+			}
+
+			var deadline = DateTime.UtcNow + DefaultFindTimeout;
+			while (DateTime.UtcNow < deadline)
+			{
+				if (new IntPtr(PInvoke.GetForegroundWindow().Value) != expected)
+					throw new InvalidOperationException("Files lost foreground while entering the fixture path.");
+				if (element.Text == path)
+					return element;
+				Thread.Sleep(100);
+			}
+			throw new TimeoutException("Unicode fixture path did not match the exact requested text.");
 		}
 
 		private static bool PathEquals(string first, string second)
