@@ -4,11 +4,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Xml.Linq;
 using Windows.Win32;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
-using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Files.InteractionTests.Tests
 {
@@ -138,6 +138,8 @@ namespace Files.InteractionTests.Tests
 			Console.WriteLine($"Right click on '{name}' at ({x}, {y}).");
 			MoveMouse(x, y);
 			Thread.Sleep(150);
+			EnsureFilesForeground();
+			AssertCursorAt(x, y);
 			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTDOWN);
 			try { Thread.Sleep(100); }
 			finally { SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTUP); }
@@ -151,6 +153,8 @@ namespace Files.InteractionTests.Tests
 			Console.WriteLine($"Right drag from ({x}, {y}) to ({targetX}, {targetY}).");
 			MoveMouse(x, y);
 			Thread.Sleep(150);
+			EnsureFilesForeground();
+			AssertCursorAt(x, y);
 			SendMouse(MOUSE_EVENT_FLAGS.MOUSEEVENTF_RIGHTDOWN);
 			try
 			{
@@ -163,6 +167,7 @@ namespace Files.InteractionTests.Tests
 					Thread.Sleep(80);
 				}
 				Thread.Sleep(450);
+				AssertCursorAt(targetX, targetY);
 			}
 			finally
 			{
@@ -174,18 +179,36 @@ namespace Files.InteractionTests.Tests
 			if (name == "CopySource") CaptureDiagnostics("right-drag-menu");
 		}
 
-		private static unsafe void MoveMouse(int x, int y)
+		// UI Automation rectangles are physical pixels. Normalizing them against
+		// DPI-virtualized GetSystemMetrics can send input to a different row.
+		// Move in physical coordinates, then independently verify the location
+		// before sending button input. No display or process-wide settings change.
+		[StructLayout(LayoutKind.Sequential)]
+		private struct PhysicalPoint
 		{
-			int width = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN);
-			int height = PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN);
-			Assert.IsTrue(width > 1 && height > 1);
-			Assert.IsTrue(x >= 0 && x < width && y >= 0 && y < height, $"Input point ({x}, {y}) is outside the primary desktop.");
-			INPUT input = default;
-			input.type = INPUT_TYPE.INPUT_MOUSE;
-			input.Anonymous.mi.dx = (int)Math.Round(x * 65535.0 / (width - 1));
-			input.Anonymous.mi.dy = (int)Math.Round(y * 65535.0 / (height - 1));
-			input.Anonymous.mi.dwFlags = MOUSE_EVENT_FLAGS.MOUSEEVENTF_MOVE | MOUSE_EVENT_FLAGS.MOUSEEVENTF_ABSOLUTE;
-			Assert.AreEqual(1u, PInvoke.SendInput(1, &input, sizeof(INPUT)));
+			public int X;
+			public int Y;
+		}
+
+		[DllImport("user32.dll", SetLastError = true)]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool SetPhysicalCursorPos(int x, int y);
+
+		[DllImport("user32.dll", SetLastError = true)]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool GetPhysicalCursorPos(out PhysicalPoint point);
+
+		private static void MoveMouse(int x, int y)
+		{
+			Assert.IsTrue(SetPhysicalCursorPos(x, y), $"Could not move cursor to physical point ({x}, {y}); Win32 error {Marshal.GetLastWin32Error()}.");
+			AssertCursorAt(x, y);
+		}
+
+		private static void AssertCursorAt(int x, int y)
+		{
+			Assert.IsTrue(GetPhysicalCursorPos(out var actual), $"Could not read physical cursor position; Win32 error {Marshal.GetLastWin32Error()}.");
+			Console.WriteLine($"Physical cursor: expected ({x}, {y}); actual ({actual.X}, {actual.Y}).");
+			Assert.IsTrue(actual.X == x && actual.Y == y, "Cursor is not over the verified UI Automation point; no further drag input.");
 		}
 
 		private static unsafe void SendMouse(MOUSE_EVENT_FLAGS flags)
