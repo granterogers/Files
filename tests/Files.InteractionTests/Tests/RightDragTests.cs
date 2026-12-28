@@ -254,6 +254,8 @@ namespace Files.InteractionTests.Tests
 			RightClickFolder("OpenSecondPane");
 			TestHelper.WaitForElementByName("Open in new pane");
 			TestHelper.InvokeButtonByName("Open in new pane");
+			TestHelper.WaitForElementByName("Split vertically");
+			TestHelper.InvokeButtonByName("Split vertically");
 			var sourcePoint = GetFolderPoint("PaneCancel");
 			var destinationPoint = GetFolderPoint("Destination");
 			Assert.AreNotEqual(sourcePoint, destinationPoint, "Both pane coordinates must be distinct.");
