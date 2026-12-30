@@ -15,13 +15,13 @@ jobs:
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     env:
-      SOURCE_SHA: '1782c068a5c5520352987dd703e593aaf6bf8ae2'
+      SOURCE_SHA: '3e82d11a53d089c90a01e084a664ae5afedcd10c'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
       - uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Source SHA mismatch' }
-          git diff --check HEAD~1 HEAD
+          git diff --check HEAD~2 HEAD
           if ($LASTEXITCODE) { throw 'Whitespace check failed' }
           foreach ($path in @('src/Files.App/Views/MainPage.xaml','src/Files.App/Views/Settings/AppearancePage.xaml','src/Files.App/Strings/en-US/Resources.resw')) {
             [xml](Get-Content -LiteralPath $path -Raw) | Out-Null
@@ -45,7 +45,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Restore failed' }
           ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination $cert
           try {
-            msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly "-p:AppxPackageDir=$out\\" -p:AppxPackageSigningEnabled=true "-p:PackageCertificateKeyFile=$cert" -p:PackageCertificatePassword="" -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
+            msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly "-p:AppxPackageDir=$out\" -p:AppxPackageSigningEnabled=true "-p:PackageCertificateKeyFile=$cert" -p:PackageCertificatePassword="" -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
             if ($LASTEXITCODE) { throw 'Package build failed' }
           } finally {
             Remove-Item -LiteralPath $cert -Force -ErrorAction SilentlyContinue
