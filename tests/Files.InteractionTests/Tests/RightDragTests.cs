@@ -3,6 +3,8 @@
 
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Security.Principal;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -26,6 +28,7 @@ namespace Files.InteractionTests.Tests
 			try
 			{
 				Console.WriteLine($"DPI-aware primary screen: {PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CXSCREEN)}x{PInvoke.GetSystemMetrics(SYSTEM_METRICS_INDEX.SM_CYSCREEN)}.");
+				AssertNativeTestTokens();
 				RunChoices();
 			}
 			finally
@@ -36,6 +39,67 @@ namespace Files.InteractionTests.Tests
 
 		[DllImport("user32.dll", SetLastError = true)]
 		private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+		[DllImport("user32.dll", SetLastError = true)]
+		private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+		[DllImport("advapi32.dll", SetLastError = true)]
+		private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+		[DllImport("advapi32.dll", SetLastError = true)]
+		private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, uint length, out uint required);
+		[DllImport("kernel32.dll", SetLastError = true)]
+		private static extern bool CloseHandle(IntPtr handle);
+
+		private static void AssertNativeTestTokens()
+		{
+			EnsureFilesForeground();
+			var handle = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE") ?? SessionManager.Session.CurrentWindowHandle;
+			var hwnd = new IntPtr(Convert.ToInt64(handle, 16));
+			Assert.AreNotEqual(0u, GetWindowThreadProcessId(hwnd, out var pid), "Cannot identify session window.");
+			using var app = Process.GetProcessById(checked((int)pid));
+			using var worker = Process.GetCurrentProcess();
+			Assert.AreEqual(worker.SessionId, app.SessionId, "Worker and app are not on the same desktop session.");
+			VerifyMediumToken(worker, "worker");
+			VerifyMediumToken(app, "Files");
+		}
+
+		private static void VerifyMediumToken(Process process, string label)
+		{
+			Assert.IsTrue(OpenProcessToken(process.Handle, 8, out var token), "Cannot open token for " + label);
+			IntPtr elevation = IntPtr.Zero, integrity = IntPtr.Zero;
+			try
+			{
+				elevation = ReadToken(token, 20);
+				integrity = ReadToken(token, 25);
+				var elevated = Marshal.ReadInt32(elevation);
+				var sid = new SecurityIdentifier(Marshal.ReadIntPtr(integrity));
+				var rid = int.Parse(sid.Value.Split('-').Last());
+				using var identity = new WindowsIdentity(token);
+				using var current = WindowsIdentity.GetCurrent();
+				Assert.AreEqual(current.User?.Value, identity.User?.Value, "Unexpected token owner");
+				Console.WriteLine($"{label} TokenElevation={elevated}; integrity RID={rid}; session={process.SessionId}");
+				Assert.AreEqual(0, elevated, label + " is not non-elevated; no native drag input sent.");
+				Assert.AreEqual(8192, rid, label + " is not medium integrity; no native drag input sent.");
+			}
+			finally
+			{
+				if (elevation != IntPtr.Zero) Marshal.FreeHGlobal(elevation);
+				if (integrity != IntPtr.Zero) Marshal.FreeHGlobal(integrity);
+				CloseHandle(token);
+			}
+		}
+
+		private static IntPtr ReadToken(IntPtr token, int kind)
+		{
+			GetTokenInformation(token, kind, IntPtr.Zero, 0, out var length);
+			Assert.IsTrue(length > 0, "Missing token information size.");
+			var buffer = Marshal.AllocHGlobal(checked((int)length));
+			if (!GetTokenInformation(token, kind, buffer, length, out _))
+			{
+				Marshal.FreeHGlobal(buffer);
+				throw new InvalidOperationException("Cannot read token info.");
+			}
+			return buffer;
+		}
 
 		private static void RunChoices()
 		{
