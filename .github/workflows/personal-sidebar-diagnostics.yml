@@ -22,11 +22,30 @@ jobs:
           python - <<'PY'
           import pathlib, xml.etree.ElementTree as ET
           p = next(pathlib.Path('diagnostics').rglob('independent-sidebar-failure.xml'))
-          root = ET.parse(p).getroot()
+          root = ET.fromstring(p.read_text(encoding='utf-8-sig'))
           for e in root.iter():
               a = e.attrib
               name, aid = a.get('Name',''), a.get('AutomationId','')
               if a.get('IsOffscreen') == 'False' or any(k in name for k in ['RootMarker-', 'Sidebar-', 'Independent navigation']):
                   if name or aid:
                       print(e.tag, {k: a[k] for k in ['Name','AutomationId','IsOffscreen','IsSelected','x','y','width','height'] if k in a})
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: always()
+        with:
+          name: combined-hosted-test-evidence-baseline-68a5bb7739ead02cbcc980a72527e9280cf1a934
+          run-id: 52833207782
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Inspect baseline diagnostic inventory
+        if: always()
+        run: |
+          find baseline -type f -printf '%f %s bytes\n'
+          python - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          p = next(pathlib.Path('baseline').rglob('upstream.trx'))
+          root = ET.fromstring(p.read_text(encoding='utf-8-sig'))
+          for e in root.iter():
+              if e.tag.endswith('UnitTestResult'):
+                  print(e.get('testName'), e.get('outcome'))
           PY
