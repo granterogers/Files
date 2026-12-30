@@ -1,0 +1,83 @@
+# Build only the pinned prototype; no upstream PR, public release or VM mutation.
+name: Validate independent navigation sidebars
+on:
+  push:
+    branches: [test/independent-dual-pane-navigation]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: independent-sidebar-validation
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/test/independent-dual-pane-navigation'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: '1782c068a5c5520352987dd703e593aaf6bf8ae2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
+      - uses: NuGet/setup-nuget@fd55a6f3b34392fa83fde1454582407d8c714123
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+      - name: Check pinned source and XAML syntax
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Source SHA mismatch' }
+          git diff --check HEAD~1 HEAD
+          if ($LASTEXITCODE) { throw 'Whitespace check failed' }
+          foreach ($path in @('src/Files.App/Views/MainPage.xaml','src/Files.App/Views/Settings/AppearancePage.xaml','src/Files.App/Strings/en-US/Resources.resw')) {
+            [xml](Get-Content -LiteralPath $path -Raw) | Out-Null
+          }
+      - name: Restore and package x64 development build
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'sidebar-package'
+          $cert = Join-Path $env:RUNNER_TEMP 'sidebar-build-only.pfx'
+          msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE) { throw 'Restore failed' }
+          ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination $cert
+          try {
+            msbuild src/Files.App/Files.App.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly "-p:AppxPackageDir=$out\\" -p:AppxPackageSigningEnabled=true "-p:PackageCertificateKeyFile=$cert" -p:PackageCertificatePassword="" -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
+            if ($LASTEXITCODE) { throw 'Package build failed' }
+          } finally {
+            Remove-Item -LiteralPath $cert -Force -ErrorAction SilentlyContinue
+          }
+          $bundles = @(Get-ChildItem $out -Recurse -Filter '*.msixbundle')
+          if ($bundles.Count -ne 1) { throw 'Expected exactly one MSIX bundle' }
+          $stage = Join-Path $env:RUNNER_TEMP 'sidebar-artifact'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath $bundles[0].FullName -Destination "$stage/FilesDev-x64.msixbundle"
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter MakeAppx.exe | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$makeappx) { throw 'MakeAppx not found' }
+          & $makeappx.FullName unbundle /p "$stage/FilesDev-x64.msixbundle" /d "$out/unbundled" /o
+          if ($LASTEXITCODE) { throw 'MSIX unbundle failed' }
+          $apps = @(Get-ChildItem "$out/unbundled" -Filter '*_x64.msix')
+          if ($apps.Count -ne 1) { throw 'Expected exactly one x64 main package' }
+          & $makeappx.FullName unpack /p $apps[0].FullName /d "$out/app" /o
+          if ($LASTEXITCODE) { throw 'MSIX unpack failed' }
+          [xml]$manifest = Get-Content "$out/app/AppxManifest.xml" -Raw
+          if ($manifest.Package.Identity.Name -ne 'FilesDev' -or $manifest.Package.Identity.ProcessorArchitecture -ne 'x64') { throw 'Unexpected package identity' }
+          foreach ($name in @('AppxSignature.p7x','AppxBlockMap.xml','[Content_Types].xml')) {
+            $file = Join-Path "$out/app" $name
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+          }
+          tar.exe -a -cf "$stage/app-x64.zip" -C "$out/app" .
+          if ($LASTEXITCODE) { throw 'Loose app archive failed' }
+          $assets = @{}
+          Get-ChildItem $stage -File | ForEach-Object { $assets[$_.Name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          [ordered]@{sourceSha=$env:SOURCE_SHA; architecture='x64'; identity='FilesDev'; assets=$assets} | ConvertTo-Json -Depth 4 | Set-Content "$stage/build.json"
+          Get-Content "$stage/build.json" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independent-sidebars-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/sidebar-artifact
+          if-no-files-found: error
+          retention-days: 1
