@@ -105,9 +105,9 @@ namespace Files.App.Controls
 		public static readonly DependencyProperty UseFloatingPaneStyleProperty =
 			DependencyProperty.Register(nameof(UseFloatingPaneStyle), typeof(bool), typeof(SidebarView), new PropertyMetadata(false, OnPropertyChanged));
 
-		public ISidebarItemModel SelectedItem
+		public ISidebarItemModel? SelectedItem
 		{
-			get => (ISidebarItemModel)GetValue(SelectedItemProperty);
+			get => (ISidebarItemModel?)GetValue(SelectedItemProperty);
 			set
 			{
 				SetValue(SelectedItemProperty, value);
