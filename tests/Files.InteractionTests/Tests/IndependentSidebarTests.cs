@@ -40,7 +40,11 @@ namespace Files.InteractionTests.Tests
 				Assert.IsTrue(IsOff(toggle), "Independent sidebar must default off.");
 				toggle.Click();
 				Wait(() => !IsOff(WaitToggle()), "setting enabled");
-				TestHelper.NavigateToPath(root);
+				// Settings occupies the current tab. Leave it through a pinned folder, then go up.
+				// The address-bar helper can report an entered path before navigation commits.
+				TestHelper.InvokeButtonByName(names[1]);
+				UniqueFixture(markers[1]);
+				TestHelper.InvokeButtonById("Up");
 				UniqueFixture(rootMarker);
 				TestHelper.ContextClickElement(UniqueFixture(names[1]));
 				TestHelper.InvokeButtonByName("Open in new pane");

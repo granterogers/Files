@@ -1,0 +1,188 @@
+name: Revalidate exact combined Files package
+on:
+  push:
+    branches: [test/personal-dual-pane-revalidation]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hosted-interaction:
+    if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/test/personal-dual-pane-revalidation'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, sidebar]
+    env:
+      TEST_MODE: ${{ matrix.mode }}
+      SOURCE_SHA: '68a5bb7739ead02cbcc980a72527e9280cf1a934'
+      FILES_TEST_APPIUM_URL: 'http://127.0.0.1:4723'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: combined-filesdev-${{ env.SOURCE_SHA }}
+          run-id: 52833207782
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/combined-package
+      - name: Verify test checkout and exact application source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '${{ github.sha }}') { throw 'Wrong test SHA' }
+          git fetch origin $env:SOURCE_SHA --depth=1
+          $diff = @(git diff --name-only $env:SOURCE_SHA HEAD)
+          $allowed = @('tests/Files.InteractionTests/Tests/IndependentSidebarTests.cs','.github/workflows/personal-combined-revalidation.yml')
+          if (@($diff | Where-Object { $_ -notin $allowed }).Count) { throw 'Unexpected source modifications' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.mode == 'baseline'
+        with:
+          name: combined-interaction-tests-${{ env.SOURCE_SHA }}
+          run-id: 52833207782
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/combined-tests
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        if: matrix.mode == 'sidebar'
+        with:
+          global-json-file: global.json
+      - name: Compile corrected sidebar test only
+        if: matrix.mode == 'sidebar'
+        shell: pwsh
+        run: |
+          dotnet publish tests/Files.InteractionTests/Files.InteractionTests.csproj -p:Configuration=Release -p:Platform=x64 -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/combined-tests" -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE) { throw 'Test compilation failed' }
+      - name: Verify build manifest and hashes
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP 'combined-package'
+          $m = Get-Content "$p/build.json" -Raw | ConvertFrom-Json
+          if ($m.sourceSha -ne $env:SOURCE_SHA -or $m.architecture -ne 'x64' -or $m.identity -ne 'FilesDev') { throw 'Wrong source or identity' }
+          foreach ($name in @('FilesDev-x64.msixbundle','app-x64.zip','FilesDev-Test.cer')) {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $p $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($m.assets.$name -ne $hash) { throw "Digest mismatch: $name" }
+            Write-Host "Verified $name $hash"
+          }
+      - name: Install exact development package on disposable hosted Windows only
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Join-Path $env:RUNNER_TEMP 'combined-package'
+          if (Get-AppxPackage -Name FilesDev) { throw 'Pre-existing FilesDev package' }
+          # Match upstream's transient test trust; never export the PFX, alter UAC or affect a personal/shared machine.
+          $cer = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$p/FilesDev-Test.cer")
+          if (Test-Path "Cert:\LocalMachine\Root\$($cer.Thumbprint)") { throw 'Unexpected existing test certificate' }
+          $cer.Thumbprint | Set-Content "$env:RUNNER_TEMP/combined-test-cert.txt"
+          Import-Certificate -FilePath "$p/FilesDev-Test.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          [xml]$pkgProps = Get-Content Directory.Packages.props
+          $sdkVer = ($pkgProps.Project.ItemGroup.PackageVersion | Where-Object Include -eq 'Microsoft.WindowsAppSDK').Version
+          $majorMinor = ($sdkVer -split '\.')[0..1] -join '.'
+          $installer = Join-Path $env:RUNNER_TEMP "combined-runtime-x64.exe"
+          Invoke-WebRequest -Uri "https://aka.ms/windowsappsdk/$majorMinor/$sdkVer/windowsappruntimeinstall-x64.exe" -OutFile $installer
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Runtime signature not verified' }
+          $result = Start-Process $installer -ArgumentList "--quiet","--force" -Wait -NoNewWindow -PassThru
+          if ($result.ExitCode -ne 0) { throw "Runtime installation failed: $($result.ExitCode)" }
+          Add-AppxPackage -Path "$p/FilesDev-x64.msixbundle"
+          $pkg = Get-AppxPackage -Name FilesDev
+          if (!$pkg -or $pkg.Architecture -ne 'X64') { throw 'Unexpected installed package' }
+          Write-Host "Installed $($pkg.PackageFullName)"
+      - name: Prepare upstream desktop driver on disposable hosted runner
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          npm install --global appium@3
+          if ($LASTEXITCODE) { throw 'Appium installation failed' }
+          appium driver install --source=npm appium-windows-driver@6
+          if ($LASTEXITCODE) { throw 'Appium Windows driver installation failed' }
+      - name: Start Appium and run existing upstream regression suite
+        if: matrix.mode == 'baseline'
+        id: baseline
+        shell: pwsh
+        run: |
+          $d=Join-Path $env:RUNNER_TEMP 'combined-diagnostics'
+          New-Item -ItemType Directory -Path $d | Out-Null
+          $env:FILES_TEST_DIAGNOSTICS_DIR=$d
+          $env:FILES_TEST_DATA_ROOT=Join-Path $env:RUNNER_TEMP 'combined-baseline-fixtures'
+          $appiumArgs='--address 127.0.0.1 --port 4723 --log "{0}"' -f (Join-Path $d 'appium.log')
+          $proc=Start-Process -FilePath 'appium.cmd' -ArgumentList $appiumArgs -PassThru -WindowStyle Hidden
+          try {
+            $end=[DateTime]::UtcNow.AddSeconds(45)
+            do {
+              try { if ((Invoke-WebRequest "$env:FILES_TEST_APPIUM_URL/status" -TimeoutSec 2).StatusCode -eq 200) { $ready=$true; break } } catch {}
+              Start-Sleep -Seconds 1
+            } while ([DateTime]::UtcNow -lt $end)
+            if (!$ready) { throw 'Appium not ready' }
+            $exe=Join-Path $env:RUNNER_TEMP 'combined-tests/Files.InteractionTests.exe'
+            & $exe --filter 'FullyQualifiedName!~RightDragTests&FullyQualifiedName!~IndependentSidebarTests' --report-trx --report-trx-filename upstream.trx --results-directory $d
+            if ($LASTEXITCODE) { throw 'Hosted upstream regression tests failed' }
+            [xml]$trx=Get-Content "$d/upstream.trx" -Raw
+            $results=@($trx.SelectNodes("//*[local-name()='UnitTestResult']"))
+            if (!$results.Count -or @($results | Where-Object outcome -eq 'Failed').Count -or @($results | Where-Object outcome -eq 'Passed').Count -eq 0) { throw 'Missing passing upstream regression evidence' }
+            Write-Host "Hosted regression evidence: $(@($results | Where-Object outcome -eq 'Passed').Count) passed cases."
+          } finally {
+            if (!$proc.HasExited) { Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue }
+          }
+      - name: Run focused hosted interaction with exact evidence gate
+        if: matrix.mode != 'baseline'
+        shell: pwsh
+        run: |
+          $d=Join-Path $env:RUNNER_TEMP 'combined-diagnostics'
+          New-Item -ItemType Directory -Path $d | Out-Null
+          $env:FILES_TEST_DIAGNOSTICS_DIR=$d
+          $env:FILES_TEST_DATA_ROOT=Join-Path $env:RUNNER_TEMP 'combined-focused-fixtures'
+          # Separate fresh hosted runner; do not modify settings behind the UI.
+          $argsString='--address 127.0.0.1 --port 4725 --log "{0}"' -f (Join-Path $d 'focused-appium.log')
+          $env:FILES_TEST_APPIUM_URL='http://127.0.0.1:4725'
+          $proc=Start-Process -FilePath 'appium.cmd' -ArgumentList $argsString -PassThru -WindowStyle Hidden
+          try {
+            $end=[DateTime]::UtcNow.AddSeconds(45)
+            do {
+              try { if ((Invoke-WebRequest "$env:FILES_TEST_APPIUM_URL/status" -TimeoutSec 2).StatusCode -eq 200) { $ready=$true; break } } catch {}
+              Start-Sleep -Seconds 1
+            } while ([DateTime]::UtcNow -lt $end)
+            if (!$ready) { throw 'Appium not ready' }
+            $exe=Join-Path $env:RUNNER_TEMP 'combined-tests/Files.InteractionTests.exe'
+            $class = if ($env:TEST_MODE -eq 'sidebar') { 'IndependentSidebarTests' } else { 'RightDragTests' }
+            $testName = if ($env:TEST_MODE -eq 'sidebar') { 'OppositeFocusNavigationAndSelection' } else { 'ExplicitRightDragChoices' }
+            $trxName = "$env:TEST_MODE.trx"
+            & $exe --filter "FullyQualifiedName~$class" --report-trx --report-trx-filename $trxName --results-directory $d
+            if ($LASTEXITCODE) { throw "Hosted $env:TEST_MODE interaction test failed" }
+            [xml]$trx=Get-Content (Join-Path $d $trxName) -Raw
+            $tests=@($trx.SelectNodes("//*[local-name()='UnitTestResult']"))
+            if ($tests.Count -ne 1 -or $tests[0].testName -notmatch $testName -or $tests[0].outcome -ne 'Passed') { throw 'Missing exact focused UI evidence' }
+            if ($env:TEST_MODE -eq 'sidebar') {
+              if (!(Test-Path "$d/independent-sidebar-pass.png")) { throw 'Missing exact pane-isolation screenshot' }
+              Write-Host 'PASS: hosted pane isolation and independent selected rows.'
+            } else {
+              if (!(Test-Path "$d/right-drag-split-menu.png")) { throw 'Missing exact split drag evidence' }
+              Write-Host 'PASS: native right-drag interactions with tested non-elevated token gate.'
+            }
+          } finally {
+            if (!$proc.HasExited) { Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue }
+          }
+      - name: Report limitation
+        if: always()
+        shell: pwsh
+        run: |
+          'Hosted baseline/sidebar passes alone do not prove native right-drag behaviour. The right-drag job must pass its non-elevated token and native test gates; previous isolated VM results apply only to the original branch SHA.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: combined-revalidation-evidence-${{ matrix.mode }}-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/combined-diagnostics
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Remove transient test certificate from disposable host
+        if: always()
+        shell: powershell
+        run: |
+          $p="$env:RUNNER_TEMP/combined-test-cert.txt"
+          if (Test-Path -LiteralPath $p) {
+            $thumb=(Get-Content -LiteralPath $p -Raw).Trim()
+            if ($thumb -notmatch '^[0-9A-Fa-f]{40}$') { throw 'Invalid test certificate identity' }
+            $certPath="Cert:\LocalMachine\Root\$thumb"
+            if (Test-Path -LiteralPath $certPath) { Remove-Item -LiteralPath $certPath }
+          }
