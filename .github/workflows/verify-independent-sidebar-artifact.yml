@@ -1,0 +1,47 @@
+name: Verify exact independent sidebar build artifact
+on:
+  push:
+    branches: [test/independent-dual-pane-navigation]
+    paths: [.github/workflows/verify-independent-sidebar-artifact.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'granterogers/Files' && github.ref == 'refs/heads/test/independent-dual-pane-navigation'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 5
+    steps:
+      - name: Download artifact from successful pinned run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-sidebars-3e82d11a53d089c90a01e084a664ae5afedcd10c
+          run-id: 52822176796
+          github-token: ${{ github.token }}
+          repository: granterogers/Files
+          path: ${{ runner.temp }}/sidebar-verify
+      - name: Verify manifest, hashes and loose x64 identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $d = Join-Path $env:RUNNER_TEMP 'sidebar-verify'
+          $p = Get-Content -LiteralPath (Join-Path $d 'build.json') -Raw | ConvertFrom-Json
+          if ($p.sourceSha -ne '3e82d11a53d089c90a01e084a664ae5afedcd10c' -or $p.architecture -ne 'x64' -or $p.identity -ne 'FilesDev') { throw 'Build source or identity mismatch' }
+          foreach ($n in @('app-x64.zip','FilesDev-x64.msixbundle')) {
+            $file = Join-Path $d $n
+            $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($p.assets.$n -ne $actual) { throw "Digest mismatch: $n" }
+            Write-Host "Verified SHA-256 $n $actual"
+          }
+          $zip = Join-Path $d 'app-x64.zip'
+          $manifest = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $entries = @($manifest.Entries | Where-Object { $_.FullName -in @('AppxManifest.xml','./AppxManifest.xml') })
+            if ($entries.Count -ne 1) { throw 'Missing unique app manifest' }
+            $reader = [IO.StreamReader]::new($entries[0].Open())
+            try { [xml]$xml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($xml.Package.Identity.Name -ne 'FilesDev' -or $xml.Package.Identity.Publisher -ne 'CN=Files' -or $xml.Package.Identity.ProcessorArchitecture -ne 'x64') { throw 'Incorrect loose package identity' }
+            Write-Host "Verified app identity FilesDev, publisher CN=Files, x64; version $($xml.Package.Identity.Version)"
+          } finally { $manifest.Dispose() }
+          Write-Host "Exact source: $($p.sourceSha)"
+          Write-Host 'PASS: independently rehashed artifact contents; no runtime tests performed.'
