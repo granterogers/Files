@@ -20,6 +20,11 @@ namespace Files.App.Data.Contracts
 		/// </summary>
 		bool IsSidebarOpen { get; set; }
 
+		/// <summary>
+		/// Shows independent navigation sidebars for side-by-side panes.
+		/// </summary>
+		bool ShowIndependentPaneSidebars { get; set; }
+
 		#endregion
 
 		/// <summary>

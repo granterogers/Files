@@ -232,12 +232,33 @@
 					</InfoBar>
 
 					<!--  Page Content  -->
-					<ContentPresenter
-						x:Name="PageContent"
-						Grid.Row="2"
-						Grid.Column="0"
-						HorizontalContentAlignment="Stretch"
-						Content="{x:Bind ViewModel.SelectedTabItem.ContentFrame, Mode=OneWay}" />
+					<Grid Grid.Row="2" Grid.Column="0">
+						<Grid.ColumnDefinitions>
+							<ColumnDefinition Width="*" />
+							<ColumnDefinition Width="Auto" />
+						</Grid.ColumnDefinitions>
+						<ContentPresenter
+							x:Name="PageContent"
+							HorizontalContentAlignment="Stretch"
+							Content="{x:Bind ViewModel.SelectedTabItem.ContentFrame, Mode=OneWay}" />
+						<controls:SidebarView
+							x:Name="RightNavigationSidebar"
+							Grid.Column="1"
+							Width="240"
+							x:Load="{x:Bind ViewModel.ShowRightNavigationSidebar, Mode=OneWay}"
+							AutomationProperties.Name="{helpers:ResourceString Name=ShowIndependentPaneSidebars}"
+							CanResizePane="False"
+							DisplayMode="Expanded"
+							IsPaneOpen="True"
+							ItemInvoked="RightNavigationSidebar_ItemInvoked"
+							Loaded="RightNavigationSidebar_Loaded"
+							MenuItemsSource="{x:Bind SidebarAdaptiveViewModel.FlatSidebarItems, Mode=OneWay}"
+							OpenPaneLength="232"
+							PaneBackgroundBrush="{ThemeResource App.Theme.Sidebar.BackgroundBrush}"
+							SupportsExpansion="True"
+							Unloaded="RightNavigationSidebar_Unloaded"
+							UseFloatingPaneStyle="True" />
+					</Grid>
 
 					<!--  Info Pane Splitter  -->
 					<controls:GridSplitter

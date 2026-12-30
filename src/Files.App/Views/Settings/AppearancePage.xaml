@@ -275,6 +275,12 @@
 				</wctcontrols:SettingsExpander.Items>
 			</wctcontrols:SettingsExpander>
 
+			<wctcontrols:SettingsCard Header="{helpers:ResourceString Name=ShowIndependentPaneSidebars}" Description="{helpers:ResourceString Name=ShowIndependentPaneSidebarsDescription}">
+				<ToggleSwitch
+					AutomationProperties.Name="{helpers:ResourceString Name=ShowIndependentPaneSidebars}"
+					IsOn="{x:Bind ViewModel.ShowIndependentPaneSidebars, Mode=TwoWay}" />
+			</wctcontrols:SettingsCard>
+
 			<!--  Toolbar Customization  -->
 			<wctcontrols:SettingsExpander Header="{helpers:ResourceString Name=Toolbar}">
 				<wctcontrols:SettingsExpander.HeaderIcon>

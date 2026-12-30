@@ -27,6 +27,13 @@ namespace Files.App.Services.Settings
 		}
 
 		/// <inheritdoc/>
+		public bool ShowIndependentPaneSidebars
+		{
+			get => Get(false);
+			set => Set(value);
+		}
+
+		/// <inheritdoc/>
 		public string AppThemeMode
 		{
 			get => Get("Default");

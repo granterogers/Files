@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using System.Collections.Specialized;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -48,6 +49,7 @@ namespace Files.App.Views
 
 		private readonly Dictionary<TabBarItem, double> _sidebarScrollByTab = new();
 		private TabBarItem? _previousSidebarTab;
+		private SidebarView? _rightNavigationSidebar;
 
 		// Updates the settings dialog while it is open
 		private static Action? updateInvalidSettingsPrompt;
@@ -298,6 +300,9 @@ namespace Files.App.Views
 			switch (e.SettingName)
 			{
 				case nameof(IInfoPaneSettingsService.IsInfoPaneEnabled):
+					LoadPaneChanged();
+					break;
+				case nameof(IAppearanceSettingsService.ShowIndependentPaneSidebars):
 					LoadPaneChanged();
 					break;
 				case nameof(IAppearanceSettingsService.SidebarWidth):
@@ -615,6 +620,7 @@ namespace Files.App.Views
 					NavToolbar.MoveSidebarPaneToggleButtonFocusToActivePane();
 
 				SidebarAdaptiveViewModel.ActualDisplayMode = SidebarControl.DisplayMode;
+				LoadPaneChanged();
 			});
 		}
 
@@ -688,6 +694,7 @@ namespace Files.App.Views
 				ViewModel.ShouldPreviewPaneBeActive = UserSettingsService.InfoPaneSettingsService.IsInfoPaneEnabled && ViewModel.ShouldPreviewPaneBeDisplayed;
 
 				UpdatePositioning();
+				UpdateIndependentNavigationSidebars();
 			}
 			catch (Exception ex)
 			{
@@ -817,7 +824,69 @@ namespace Files.App.Views
 				string.Equals(navItem.Path, "Settings", StringComparison.OrdinalIgnoreCase))
 				_ = AnimateSettingsIconAsync();
 
-			SidebarAdaptiveViewModel.HandleItemInvokedAsync(item, e.PointerUpdateKind);
+			var leftPane = ViewModel.ShowRightNavigationSidebar
+				? SidebarAdaptiveViewModel.PaneHolder?.GetPanes().FirstOrDefault()
+				: null;
+			SidebarAdaptiveViewModel.HandleItemInvokedAsync(item, e.PointerUpdateKind, leftPane);
+		}
+
+		private void UpdateIndependentNavigationSidebars()
+		{
+			var holder = SidebarAdaptiveViewModel.PaneHolder;
+			var wasVisible = ViewModel.ShowRightNavigationSidebar;
+			ViewModel.ShowRightNavigationSidebar =
+				UserSettingsService.AppearanceSettingsService.ShowIndependentPaneSidebars &&
+				holder?.IsMultiPaneActive == true &&
+				holder.ShellPaneArrangement == ShellPaneArrangement.Vertical &&
+				SidebarControl.DisplayMode == SidebarDisplayMode.Expanded &&
+				RootGrid.ActualWidth >= 880 && ContentColumn.ActualWidth >= 680;
+
+			if (ViewModel.ShowRightNavigationSidebar)
+			{
+				var left = holder?.GetPanes().FirstOrDefault();
+				SidebarAdaptiveViewModel.UpdateSidebarSelectedItemFromArgs(left?.TabBarItemParameter?.NavigationParameter as string);
+				RefreshRightNavigationSelection();
+			}
+			else if (wasVisible)
+				SidebarAdaptiveViewModel.UpdateSidebarSelectedItemFromArgs(holder?.ActivePane?.TabBarItemParameter?.NavigationParameter as string);
+		}
+
+		private void RefreshRightNavigationSelection()
+		{
+			if (_rightNavigationSidebar is null)
+				return;
+
+			var right = SidebarAdaptiveViewModel.PaneHolder?.GetPanes().ElementAtOrDefault(1);
+			_rightNavigationSidebar.SelectedItem = SidebarAdaptiveViewModel.GetSidebarItemForPath(right?.TabBarItemParameter?.NavigationParameter as string);
+		}
+
+		private void RightNavigationSidebar_Loaded(object sender, RoutedEventArgs e)
+		{
+			if (sender is not SidebarView sidebar)
+				return;
+
+			_rightNavigationSidebar = sidebar;
+			SidebarAdaptiveViewModel.FlatSidebarItems.CollectionChanged += RightNavigationItems_CollectionChanged;
+			RefreshRightNavigationSelection();
+		}
+
+		private void RightNavigationSidebar_Unloaded(object sender, RoutedEventArgs e)
+		{
+			SidebarAdaptiveViewModel.FlatSidebarItems.CollectionChanged -= RightNavigationItems_CollectionChanged;
+			_rightNavigationSidebar = null;
+		}
+
+		private void RightNavigationItems_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+			=> DispatcherQueue.TryEnqueue(RefreshRightNavigationSelection);
+
+		private void RightNavigationSidebar_ItemInvoked(object sender, ItemInvokedEventArgs e)
+		{
+			if (!ViewModel.ShowRightNavigationSidebar || sender is not SidebarItem { Item: ISidebarItemModel item })
+				return;
+
+			var right = SidebarAdaptiveViewModel.PaneHolder?.GetPanes().ElementAtOrDefault(1);
+			if (right is not null)
+				SidebarAdaptiveViewModel.HandleItemInvokedAsync(item, e.PointerUpdateKind, right);
 		}
 
 		private async Task AnimateSettingsIconAsync()

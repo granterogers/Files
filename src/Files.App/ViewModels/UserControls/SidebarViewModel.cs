@@ -124,16 +124,20 @@ namespace Files.App.ViewModels.UserControls
 			if (string.IsNullOrEmpty(value))
 				return;
 
-			INavigationControlItem? item = value switch
-			{
-				"Home" => sidebarItems.FirstOrDefault(x => x.Path == "Home"),
-				"Settings" => SettingsSidebarItem,
-				_ => FindDeepestVisibleAncestor(value),
-			};
+			var item = GetSidebarItemForPath(value);
 
 			if (SidebarSelectedItem != item)
 				SidebarSelectedItem = item;
 		}
+
+		public INavigationControlItem? GetSidebarItemForPath(string? path)
+			=> path switch
+			{
+				null or "" => null,
+				"Home" => sidebarItems.FirstOrDefault(x => x.Path == "Home"),
+				"Settings" => SettingsSidebarItem,
+				_ => FindDeepestVisibleAncestor(path),
+			};
 
 		#region Deepest-visible-ancestor selection
 
@@ -858,12 +862,17 @@ namespace Files.App.ViewModels.UserControls
 			}
 		}
 
-		public async void HandleItemInvokedAsync(object item, PointerUpdateKind pointerUpdateKind)
+		public async void HandleItemInvokedAsync(object item, PointerUpdateKind pointerUpdateKind, IShellPage? targetPane = null)
 		{
 			if (item is not INavigationControlItem navigationControlItem) return;
 			var navigationPath = item as string;
+			var paneHolderAtInvocation = PaneHolder;
 
 			if (await DriveHelpers.CheckEmptyDrive(navigationPath))
+				return;
+
+			if (targetPane is not null && (!ReferenceEquals(PaneHolder, paneHolderAtInvocation) ||
+				PaneHolder?.GetPanes().Any(pane => ReferenceEquals(pane, targetPane)) != true))
 				return;
 
 			var ctrlPressed = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
@@ -876,7 +885,7 @@ namespace Files.App.ViewModels.UserControls
 					return;
 				}
 
-				if (PaneHolder?.ActivePane is IShellPage settingsShellPage)
+				if ((targetPane ?? PaneHolder?.ActivePane) is IShellPage settingsShellPage)
 					settingsShellPage.NavigateToSettings();
 				return;
 			}
@@ -916,7 +925,7 @@ namespace Files.App.ViewModels.UserControls
 					}
 
 				case NavigationControlItemType.FileTag:
-					if (PaneHolder?.ActivePane is IShellPage shp)
+					if ((targetPane ?? PaneHolder?.ActivePane) is IShellPage shp)
 					{
 						var tagPath = navigationControlItem.GetRequiredPath();
 						shp.NavigateToPath(tagPath, new NavigationArguments()
@@ -937,7 +946,7 @@ namespace Files.App.ViewModels.UserControls
 					}
 			}
 
-			if (PaneHolder?.ActivePane is IShellPage shellPage)
+			if ((targetPane ?? PaneHolder?.ActivePane) is IShellPage shellPage)
 				shellPage.NavigateToPath(navigationPath, sourcePageType);
 		}
 

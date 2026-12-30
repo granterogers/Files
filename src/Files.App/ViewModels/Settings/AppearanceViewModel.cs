@@ -394,6 +394,19 @@ namespace Files.App.ViewModels.Settings
 			}
 		}
 
+		public bool ShowIndependentPaneSidebars
+		{
+			get => UserSettingsService.AppearanceSettingsService.ShowIndependentPaneSidebars;
+			set
+			{
+				if (value != ShowIndependentPaneSidebars)
+				{
+					UserSettingsService.AppearanceSettingsService.ShowIndependentPaneSidebars = value;
+					OnPropertyChanged();
+				}
+			}
+		}
+
 		public bool ShowToolbar
 		{
 			get => UserSettingsService.AppearanceSettingsService.ShowToolbar;

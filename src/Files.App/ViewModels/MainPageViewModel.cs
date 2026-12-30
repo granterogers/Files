@@ -52,6 +52,13 @@ namespace Files.App.ViewModels
 			set => SetProperty(ref _IsSidebarPaneOpen, value);
 		}
 
+		private bool showRightNavigationSidebar;
+		public bool ShowRightNavigationSidebar
+		{
+			get => showRightNavigationSidebar;
+			set => SetProperty(ref showRightNavigationSidebar, value);
+		}
+
 		private bool _IsSidebarPaneOpenToggleButtonVisible;
 		public bool IsSidebarPaneOpenToggleButtonVisible
 		{

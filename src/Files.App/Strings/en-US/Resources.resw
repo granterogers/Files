@@ -4999,4 +4999,10 @@
   <data name="InvalidSettingLine" xml:space="preserve">
     <value>{0} (line {1})</value>
   </data>
+  <data name="ShowIndependentPaneSidebars" xml:space="preserve">
+    <value>Independent navigation sidebars</value>
+  </data>
+  <data name="ShowIndependentPaneSidebarsDescription" xml:space="preserve">
+    <value>Show a separate navigation sidebar for each pane in wide side-by-side layouts.</value>
+  </data>
 </root>
