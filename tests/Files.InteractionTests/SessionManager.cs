@@ -15,7 +15,7 @@ namespace Files.InteractionTests
 	[TestClass]
 	public sealed class SessionManager
 	{
-		private const string AppiumServerUrl = "http://127.0.0.1:4723";
+		private static readonly string AppiumServerUrl = Environment.GetEnvironmentVariable("FILES_TEST_APPIUM_URL") ?? "http://127.0.0.1:4723";
 		private static string[] FilesAppIDs = [
 			"FilesDev_ykqwq8d6ps0ag!App", // Needed to run on the local end and/or the CI
 			"FilesDev_9bhem8es8z4gp!App", // Needed to run on the local end and/or the CI
@@ -41,8 +41,15 @@ namespace Files.InteractionTests
 		{
 			AppiumOptions appiumOptions = new AppiumOptions();
 			appiumOptions.AutomationName = "Windows";
-			appiumOptions.App = FilesAppIDs[appIdIndex];
+			var windowHandle = Environment.GetEnvironmentVariable("FILES_TEST_WINDOW_HANDLE");
+			if (string.IsNullOrEmpty(windowHandle))
+				appiumOptions.App = FilesAppIDs[appIdIndex];
+			else
+				appiumOptions.AddAdditionalAppiumOption("appTopLevelWindow", windowHandle);
 			appiumOptions.DeviceName = "WindowsPC";
+			var wadUrl = Environment.GetEnvironmentVariable("FILES_TEST_WAD_URL");
+			if (!string.IsNullOrEmpty(wadUrl))
+				appiumOptions.AddAdditionalAppiumOption("wadUrl", wadUrl);
 			try
 			{
 				_session = new WindowsDriver(new Uri(AppiumServerUrl), appiumOptions);
@@ -50,7 +57,7 @@ namespace Files.InteractionTests
 			catch (OpenQA.Selenium.WebDriverException exc)
 			{
 				// Use next app ID since the current one was failing
-				if (exc.Message.Contains("Package was not found"))
+				if (string.IsNullOrEmpty(windowHandle) && exc.Message.Contains("Package was not found") && appIdIndex < FilesAppIDs.Length - 1)
 				{
 					appIdIndex++;
 				}
@@ -87,6 +94,8 @@ namespace Files.InteractionTests
 				tryInitializeSession();
 				if (_session is null && !IsAppiumServerRunning())
 				{
+					if (Environment.GetEnvironmentVariable("FILES_TEST_REQUIRE_APPIUM") == "1")
+						throw new InvalidOperationException("The dedicated test Appium server is unavailable.");
 					// Appium is not running, so lets start it!
 					// Shell-executed + hidden so the server gets its own (hidden) console instead
 					// of spamming its per-request log into the test output

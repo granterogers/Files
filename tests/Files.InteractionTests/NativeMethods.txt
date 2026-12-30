@@ -2,3 +2,6 @@ GetForegroundWindow
 GetClassName
 PostMessage
 VIRTUAL_KEY
+SetCursorPos
+SendInput
+GetSystemMetrics
