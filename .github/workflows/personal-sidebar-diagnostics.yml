@@ -1,0 +1,32 @@
+name: Inspect captured sidebar diagnostics
+on:
+  push:
+    branches: [test/personal-dual-pane-diagnostics]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'granterogers/Files'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: combined-hosted-test-evidence-sidebar-68a5bb7739ead02cbcc980a72527e9280cf1a934
+          run-id: 52833207782
+          github-token: ${{ github.token }}
+          path: diagnostics
+      - name: Inspect captured disposable runner UI tree
+        run: |
+          python - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          p = next(pathlib.Path('diagnostics').rglob('independent-sidebar-failure.xml'))
+          root = ET.parse(p).getroot()
+          for e in root.iter():
+              a = e.attrib
+              name, aid = a.get('Name',''), a.get('AutomationId','')
+              if a.get('IsOffscreen') == 'False' or any(k in name for k in ['RootMarker-', 'Sidebar-', 'Independent navigation']):
+                  if name or aid:
+                      print(e.tag, {k: a[k] for k in ['Name','AutomationId','IsOffscreen','IsSelected','x','y','width','height'] if k in a})
+          PY
