@@ -50,11 +50,35 @@ jobs:
           $p = Join-Path $env:RUNNER_TEMP 'combined-package'
           $m = Get-Content "$p/build.json" -Raw | ConvertFrom-Json
           if ($m.sourceSha -ne $env:SOURCE_SHA -or $m.architecture -ne 'x64' -or $m.identity -ne 'FilesDev') { throw 'Wrong source or identity' }
-          foreach ($name in @('FilesDev-x64.msixbundle','app-x64.zip','FilesDev-Test.cer')) {
+          foreach ($name in @('FilesDev-x64.msixbundle','app-x64.zip')) {
             $hash = (Get-FileHash -LiteralPath (Join-Path $p $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($m.assets.$name -ne $hash) { throw "Digest mismatch: $name" }
             Write-Host "Verified $name $hash"
           }
+      - name: Recover public signer from the verified original signed bundle
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Join-Path $env:RUNNER_TEMP 'combined-package'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          Add-Type -AssemblyName System.Security
+          $z = [IO.Compression.ZipFile]::OpenRead("$p/FilesDev-x64.msixbundle")
+          try {
+            $e = $z.GetEntry('AppxSignature.p7x')
+            if (!$e) { throw 'Signed bundle has no signature entry' }
+            $s = $e.Open()
+            $m = New-Object IO.MemoryStream
+            try { $s.CopyTo($m); $b = $m.ToArray() } finally { $s.Dispose(); $m.Dispose() }
+          } finally { $z.Dispose() }
+          if ([Text.Encoding]::ASCII.GetString($b,0,4) -ne 'PKCX') { throw 'Unexpected signature format' }
+          $cms = New-Object Security.Cryptography.Pkcs.SignedCms
+          $cms.Decode([byte[]]$b[4..($b.Length-1)])
+          $cms.CheckSignature($true)
+          if ($cms.SignerInfos.Count -ne 1) { throw 'Unexpected bundle signer count' }
+          $cert = $cms.SignerInfos[0].Certificate
+          if (!$cert -or $cert.Subject -ne 'CN=Files' -or $cert.Issuer -ne $cert.Subject -or $cert.HasPrivateKey) { throw 'Unexpected signer certificate' }
+          [IO.File]::WriteAllBytes("$p/FilesDev-Test.cer",$cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          Write-Host "Recovered public self-signed bundle certificate $($cert.Thumbprint)"
       - name: Install exact development package on disposable hosted Windows only
         shell: powershell
         run: |
