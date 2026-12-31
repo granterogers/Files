@@ -40,7 +40,11 @@ namespace Files.InteractionTests.Tests
 				Assert.IsTrue(IsOff(toggle), "Independent sidebar must default off.");
 				toggle.Click();
 				Wait(() => !IsOff(WaitToggle()), "setting enabled");
-				TestHelper.NavigateToPath(root);
+				// Settings occupies the current tab. Leave it through a pinned folder, then go up.
+				// The address-bar helper can report an entered path before navigation commits.
+				TestHelper.InvokeButtonByName(names[1]);
+				UniqueFixture(markers[1]);
+				TestHelper.InvokeButtonById("Up");
 				UniqueFixture(rootMarker);
 				TestHelper.ContextClickElement(UniqueFixture(names[1]));
 				TestHelper.InvokeButtonByName("Open in new pane");
@@ -57,6 +61,23 @@ namespace Files.InteractionTests.Tests
 				ClickSidebar(names[3], false);
 				AssertPanes(markers[3], markers[2], "repeat left navigation");
 				AssertSelection(names[3], names[2]);
+
+				// Context menus must follow the clicked sidebar, not the previously focused pane.
+				UniqueFixture(markers[3]).Click();
+				TestHelper.ContextClickElement(SidebarRow(names[0], true));
+				TestHelper.WaitForElementByName("Unpin from Sidebar");
+				Capture("right-sidebar-context-menu");
+				TestHelper.InvokeButtonByName("Open in other pane");
+				AssertPanes(markers[0], markers[2], "right sidebar context opens in left pane");
+				AssertSelection(names[0], names[2]);
+
+				UniqueFixture(markers[2]).Click();
+				TestHelper.ContextClickElement(SidebarRow(names[1], false));
+				TestHelper.WaitForElementByName("Unpin from Sidebar");
+				Capture("left-sidebar-context-menu");
+				TestHelper.InvokeButtonByName("Open in other pane");
+				AssertPanes(markers[0], markers[1], "left sidebar context opens in right pane");
+				AssertSelection(names[0], names[1]);
 				Capture("independent-sidebar-pass");
 			}
 			catch { Capture("independent-sidebar-failure"); throw; }
@@ -85,6 +106,9 @@ namespace Files.InteractionTests.Tests
 			return found;
 		}
 		private static void ClickSidebar(string name, bool right)
+			=> SidebarRow(name, right).Click();
+
+		private static AppiumElement SidebarRow(string name, bool right)
 		{
 			Wait(() => VisibleSidebarRows(name).Length == 2, "two visible sidebar rows for " + name);
 			var rows = VisibleSidebarRows(name);
@@ -92,7 +116,7 @@ namespace Files.InteractionTests.Tests
 			var position = X(rows[right ? 1 : 0]);
 			var controls = SessionManager.Session.FindElements(By.XPath($"//ListItem[@Name='{name}' and @IsOffscreen='False' and @x='{position}'][ancestor::*[@Name='Sidebar pane']]"));
 			Assert.AreEqual(1, controls.Count, "Exact sidebar row identity is ambiguous.");
-			controls[0].Click();
+			return controls[0];
 		}
 		private static void AssertPanes(string left, string right, string label)
 		{

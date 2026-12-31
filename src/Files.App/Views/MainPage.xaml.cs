@@ -790,6 +790,23 @@ namespace Files.App.Views
 
 		private void SidebarControl_ItemContextInvoked(object sender, ItemContextInvokedArgs e)
 		{
+			// In independent mode, context commands are relative to the clicked sidebar.
+			if (ViewModel.ShowRightNavigationSidebar &&
+				SidebarAdaptiveViewModel.PaneHolder is { IsRightPaneActive: true } holder)
+				holder.FocusOtherPane();
+
+			SidebarAdaptiveViewModel.HandleItemContextInvokedAsync(sender, e);
+		}
+
+		private void RightNavigationSidebar_ItemContextInvoked(object sender, ItemContextInvokedArgs e)
+		{
+			if (!ViewModel.ShowRightNavigationSidebar ||
+				SidebarAdaptiveViewModel.PaneHolder is not { IsMultiPaneActive: true } holder)
+				return;
+
+			if (holder.IsLeftPaneActive)
+				holder.FocusOtherPane();
+
 			SidebarAdaptiveViewModel.HandleItemContextInvokedAsync(sender, e);
 		}
 

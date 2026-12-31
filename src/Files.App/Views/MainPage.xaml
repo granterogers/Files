@@ -250,6 +250,7 @@
 							CanResizePane="False"
 							DisplayMode="Expanded"
 							IsPaneOpen="True"
+							ItemContextInvoked="RightNavigationSidebar_ItemContextInvoked"
 							ItemInvoked="RightNavigationSidebar_ItemInvoked"
 							Loaded="RightNavigationSidebar_Loaded"
 							MenuItemsSource="{x:Bind SidebarAdaptiveViewModel.FlatSidebarItems, Mode=OneWay}"
